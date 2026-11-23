@@ -8,7 +8,7 @@ import asyncio
 import logging
 from datetime import datetime, timezone
 
-from app import download_roots, job_status, repository, waitfree_sync
+from app import download_roots, job_status, kakao_page_download, repository, waitfree_sync
 from app.config import get_settings
 from app.scheduler import download_job
 from app.scheduler.download_job import _download_job_lock
@@ -21,39 +21,57 @@ async def run_waitfree_due_job(now: datetime | None = None) -> None:
     if not waitfree_sync.is_enabled():
         return
     now = now or datetime.now(timezone.utc)
+    await _run_due_job(waitfree_sync.due_webtoons(now), now)
+
+
+async def run_waitfree_recovery_job(now: datetime | None = None) -> None:
+    """Recheck existing grants while valid, independent of optional charge-time downloads."""
+    now = now or datetime.now(timezone.utc)
+    await _run_due_job(waitfree_sync.due_receipt_webtoons(now), now, recover_waitfree_only=True)
+
+
+async def _run_due_job(due: list[dict], now: datetime, *, recover_waitfree_only: bool = False) -> None:
+    if not due:
+        return
     queued = {(row["platform"], row["title_id"]) for row in repository.list_download_queue(include_failed=False)}
-    due = [row for row in waitfree_sync.due_webtoons(now) if ("kakao", str(row["title_id"])) not in queued]
+    due = [row for row in due if ("kakao", str(row["title_id"])) not in queued]
     if not due:
         return  # 서버에 요청도, 작업 상태/이력도 만들지 않는다
-    if download_job.download_busy():
+    if download_job.download_busy() or kakao_page_download.download_lock.locked():
         return  # 정기/수동 다운로드가 돌고 있다 — 같은 작품을 동시에 받지 않도록 1분 뒤에 다시 확인한다
     async with _download_job_lock:
         titles = {("kakao", str(row["title_id"])) for row in due}
         download_job._active_batch_titles.update(titles)
         try:
-            await _run_waitfree_batch(due, now)
+            await _run_waitfree_batch(due, now, recover_waitfree_only=recover_waitfree_only)
         finally:
             download_job._active_batch_titles.difference_update(titles)
 
 
-async def _run_waitfree_batch(due: list[dict], now: datetime) -> None:
+async def _run_waitfree_batch(due: list[dict], now: datetime, *, recover_waitfree_only: bool = False) -> None:
     settings = get_settings()
     problem = await asyncio.to_thread(download_roots.download_root_problem, "kakao", settings)
     if problem:
         log.warning("기다무 다운로드 보류 · %s", problem)
+        if recover_waitfree_only:
+            for row in due:
+                waitfree_sync.postpone_receipt_retry(row["title_id"], now)
         return
     job_status.start("download")
-    job_status.log_line("download", f"기다무 충전 시각이 된 작품 {len(due)}개를 받습니다: " + ", ".join(w["title"] for w in due))
+    action = "기다무 사용 확인 또는 다시 받기" if recover_waitfree_only else "기다무 충전 시각 다운로드"
+    job_status.log_line("download", f"{action} · 작품 {len(due)}개: " + ", ".join(w["title"] for w in due))
     had_error = False
     outcomes: list = []
     failures: list[dict] = []
     try:
-        outcomes = await _download_kakao_subscriptions(settings, failures, only=due, now=now)
+        options = {"recover_waitfree_only": True} if recover_waitfree_only else {}
+        outcomes = await _download_kakao_subscriptions(settings, failures, only=due, now=now, **options)
     except Exception as e:
         had_error = True
         log.error("기다무 충전 시각 다운로드 중 예외: %s", e)
         job_status.log_line("download", f"기다무 충전 시각 다운로드 중 오류: {e}")
     had_error = had_error or bool(failures)
+    had_pending = False
     failure_titles = {failure["title_name"] for failure in failures if failure.get("title_name")}
     done = {webtoon["title_id"]: result for webtoon, result in outcomes}
     for webtoon in due:
@@ -64,9 +82,20 @@ async def _run_waitfree_batch(due: list[dict], now: datetime) -> None:
         )
         current = repository.get_kakao_webtoon(webtoon["title_id"]) or webtoon
         next_at = current.get("waitfree_next_at")
+        pending = getattr(result, "waitfree_pending", None) is not None
+        had_pending = had_pending or pending
+        if recover_waitfree_only:
+            waitfree_sync.postpone_receipt_retry(webtoon["title_id"], now)
+            had_error = had_error or failed
+            continue
         if failed:
-            waitfree_sync.delay(webtoon["title_id"], waitfree_sync.ERROR_MINUTES, now)  # 오류/로그인 문제 — 같은 작품을 계속 두드리지 않는다
+            waitfree_sync.delay(webtoon["title_id"], waitfree_sync.ERROR_MINUTES, now)
             had_error = True
+        elif pending and not waitfree_sync.has_receipt(webtoon["title_id"]):
+            waitfree_sync.delay(webtoon["title_id"], waitfree_sync.ERROR_MINUTES, now)
         elif next_at and not waitfree_sync.is_waiting(current, now):
             waitfree_sync.delay(webtoon["title_id"], waitfree_sync.RETRY_MINUTES, now)  # 받았는데 충전 시각이 그대로 — 서버 반영이 늦은 것이니 잠시 뒤에 다시
-    job_status.finish("download", success=not had_error)
+    if had_pending and not had_error:
+        job_status.finish("download", success=False, outcome="partial")
+    else:
+        job_status.finish("download", success=not had_error)

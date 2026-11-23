@@ -13,6 +13,7 @@ import zlib
 from datetime import datetime, timedelta, timezone
 
 from app import repository
+from app.repository import waitfree_receipts
 
 SETTING_KEY = "waitfree_sync_enabled"
 RETRY_MINUTES = 10  # 받았는데 충전 시각이 그대로(안 움직임)일 때 다시 확인할 때까지
@@ -32,9 +33,9 @@ def set_enabled(enabled: bool) -> None:
 def _parse(value) -> datetime | None:
     try:
         parsed = datetime.fromisoformat(str(value).strip().replace("Z", "+00:00"))
-    except ValueError:
+        return (parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=_KST)).astimezone(timezone.utc)
+    except (ValueError, OverflowError):
         return None
-    return parsed.astimezone(timezone.utc) if parsed.tzinfo is not None else parsed.replace(tzinfo=_KST).astimezone(timezone.utc)  # 시간대가 없으면 한국시간으로 본다
 
 
 def normalize(value) -> str | None:
@@ -60,33 +61,62 @@ def delay(series_id: int, minutes: int, now: datetime) -> None:
     repository.set_kakao_waitfree_next_at(series_id, (now + timedelta(minutes=minutes)).astimezone(timezone.utc).isoformat())
 
 
+def has_receipt(series_id: int) -> bool:
+    return waitfree_receipts.has_receipt(series_id)
+
+
+def receipt_retry_at(now: datetime | None = None) -> str:
+    return ((now or datetime.now(timezone.utc)) + timedelta(minutes=ERROR_MINUTES)).astimezone(timezone.utc).isoformat()
+
+
+def postpone_receipt_retry(series_id: int, now: datetime) -> None:
+    waitfree_receipts.postpone_due(series_id, now.astimezone(timezone.utc).isoformat(), receipt_retry_at(now))
+
+
 def jitter_seconds(series_id: int, next_at: str) -> int:
     """작품마다 정해진 30~120초 — 같은 (작품, 충전 시각)이면 틱마다 바뀌지 않는다."""
     return _JITTER_MIN_SECONDS + zlib.crc32(f"{series_id}|{next_at}".encode()) % (_JITTER_MAX_SECONDS - _JITTER_MIN_SECONDS + 1)
 
 
-def due_at(series_id: int, next_at: str) -> datetime:
+def due_at(series_id: int, next_at: str | None) -> datetime | None:
     """충전 시각 + 지터 = 이 작품을 받기 시작하는 시각."""
-    return _parse(next_at) + timedelta(seconds=jitter_seconds(series_id, next_at))
+    parsed = _parse(next_at) if next_at else None
+    try:
+        return parsed + timedelta(seconds=jitter_seconds(series_id, next_at)) if parsed is not None else None
+    except OverflowError:
+        return None
 
 
 def is_waiting(webtoon: dict, now: datetime) -> bool:
     """충전 시각을 알고 아직 받을 때가 아니면 True — 정기 다운로드가 건너뛴다."""
-    next_at = webtoon.get("waitfree_next_at")
-    return bool(next_at) and _parse(next_at) is not None and due_at(webtoon["title_id"], next_at) > now
+    planned = due_at(webtoon["title_id"], webtoon.get("waitfree_next_at"))
+    return planned is not None and planned > now
 
 
 def due_webtoons(now: datetime) -> list[dict]:
-    """받을 때가 된 작품(충전 시각 + 지터가 지남)을 예정 시각 순으로."""
-    due = [w for w in repository.list_kakao_waitfree_schedule() if not is_waiting(w, now)]
-    return sorted(due, key=lambda w: due_at(w["title_id"], w["waitfree_next_at"]))
+    """충전 시각이 지난 작품. 활성 복구 건은 전용 작업에서 먼저 처리한다."""
+    recovering = waitfree_receipts.retry_times()
+    due = []
+    for row in repository.list_kakao_waitfree_schedule():
+        series_id = row["title_id"]
+        planned = due_at(series_id, row.get("waitfree_next_at"))
+        if series_id not in recovering and planned is not None and planned <= now:
+            due.append((planned, series_id, row))
+    return [row for _, _, row in sorted(due)]
+
+
+def due_receipt_webtoons(now: datetime) -> list[dict]:
+    retries = [(_parse(retry_at), series_id) for series_id, retry_at in waitfree_receipts.retry_times().items()]
+    eligible = sorted((retry_at, series_id) for retry_at, series_id in retries if retry_at is not None and retry_at <= now)
+    rows = [repository.get_kakao_webtoon(series_id) for _, series_id in eligible]
+    return [row for row in rows if row is not None and row["status"] == repository.STATUS_ACTIVE]
 
 
 def schedule_view() -> list[dict]:
     """화면용 — 구독 중이고 충전 시각을 아는 작품을 다운로드 예정 시각 순으로."""
     items = [
-        {"title_id": w["title_id"], "title": w["title"], "next_at": w["waitfree_next_at"], "due_at": due_at(w["title_id"], w["waitfree_next_at"]).isoformat()}
+        {"title_id": w["title_id"], "title": w["title"], "next_at": w["waitfree_next_at"], "due_at": planned.isoformat()}
         for w in repository.list_kakao_waitfree_schedule()
-        if _parse(w["waitfree_next_at"]) is not None
+        if (planned := due_at(w["title_id"], w["waitfree_next_at"])) is not None
     ]
     return sorted(items, key=lambda i: i["due_at"])

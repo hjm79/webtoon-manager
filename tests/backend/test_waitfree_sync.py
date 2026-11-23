@@ -176,7 +176,9 @@ class RunnerClient:
     async def viewer_image_urls(self, series_id, product_id): return [f"u{product_id}"]
     async def download_image(self, url): return b"x", "image/jpeg"
     async def ticket_info(self, series_id): return kp.TicketInfo(waitfree_ready=self.ready, waitfree_available_at=None if self.ready else self.available_at)
-    async def use_waitfree_ticket(self, product_id): self.last_waitfree_charged_at = self.charged_at; return True, ""
+    async def use_waitfree_ticket(self, series_id, product_id, **kwargs):
+        self.last_waitfree_charged_at = self.charged_at
+        return kp.models.WaitFreeAccess("opened", used_now=True)
     async def fetch_about(self, series_id): return None
 async def no_metadata(*a, **k): return None
 kp.runner.write_series_metadata = no_metadata

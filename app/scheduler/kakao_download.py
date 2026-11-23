@@ -27,15 +27,14 @@ def _authentication_failure(subscribed: list[dict], failures: list[dict], messag
         failures.append({"title_name": webtoon["title"], "episode_no": None, "subtitle": message})
         workflow_progress.begin("kakao", webtoon["title_id"], webtoon["title"], 0)
         workflow_progress.update(state=state, error=message)
+        job_status.set_download_result("kakao", webtoon["title_id"], webtoon["title"], state)
 
 
 def _kakao_remaining_free(result) -> int:
-    """이번 배치 뒤에도 받을 수 있는 회차가 몇 개 남았는지(상한에 걸려 못 받은 것). 기다무로 연 회차는 "받을 회차"가 아니라 잠긴 회차였으므로
-    받은 개수에서 뺀다(대여권으로 연 회차도 마찬가지). 오류/실패가 있으면 0 — 그 작품은 여기서 멈춘다."""
-    if result.error is not None or result.failed is not None:
+    """이번 배치 상한으로 남겨 둔, 이미 읽을 수 있는 회차 수."""
+    if result.error is not None or result.failed is not None or result.waitfree_pending is not None:
         return 0
-    downloaded_free = len(result.downloaded) - (1 if result.ticket_used is not None else 0) - len(result.rental_used)
-    return max(0, len(result.plan.to_download) - downloaded_free)
+    return result.remaining_accessible()
 
 
 def _record_kakao_batch(webtoon: dict, result, failures: list[dict]) -> None:
@@ -55,6 +54,17 @@ def _record_kakao_batch(webtoon: dict, result, failures: list[dict]) -> None:
         workflow_progress.fail(f"{result.failed}화 이미지 받기 실패")
     elif not result.downloaded and result.plan.marker is not None and result.plan.marker.warning:
         job_status.log_line("download", f"[{title}] ⚠ 폴더의 파일(표식)이 사이트 회차와 맞지 않아 번호대로 이어받았습니다")
+    if result.error or result.failed is not None:
+        outcome = "failed"
+    elif result.waitfree_pending is not None:
+        outcome = "waitfree_checking"
+    elif result.waiting_for_waitfree:
+        outcome = "waitfree_waiting"
+    elif result.ticket_needed is not None:
+        outcome = "ticket_required"
+    else:
+        outcome = "saved" if result.total_downloaded or result.downloaded else "up_to_date"
+    job_status.set_download_result("kakao", series_id, title, outcome)
 
 
 def _subscription_active(series_id: int) -> bool:
@@ -72,7 +82,8 @@ def _stopped_subscription(title: str, result=None):
     return result
 
 
-async def _download_kakao_title(client, settings, webtoon: dict, root: str, failures: list[dict], *, use_rental_tickets: bool = False, session=None):
+async def _download_kakao_title(client, settings, webtoon: dict, root: str, failures: list[dict], *,
+                                use_rental_tickets: bool = False, session=None, recover_waitfree_only: bool = False):
     """작품 하나를 받는다. 상한(작품당 한 번에 받는 수)에 걸려 받을 회차가 남으면, 네이버와 같이 batch_rest_minutes만큼 쉬었다가 같은
     실행 안에서 이어서 받는다(다음 정기 실행까지 기다리지 않는다). 마지막 배치의 결과로 완결을 판정하고, 전체 배치 수량은 요약에 사용한다.
     실패/오류가 나면 거기서 멈춘다. use_rental_tickets면 기다무로 못 여는 회차를 이 작품의 보유 대여권으로 열고, 배치마다
@@ -80,12 +91,19 @@ async def _download_kakao_title(client, settings, webtoon: dict, root: str, fail
     title, series_id = webtoon["title"], webtoon["title_id"]
     workflow_progress.begin("kakao", series_id, title, 0)
     if not _subscription_active(series_id):
+        job_status.set_download_result("kakao", series_id, title, "deferred")
         return _stopped_subscription(title)
     await download_cooldown.resume("kakao", series_id)
     result = None
     downloaded_count = rental_count = 0
+
+    def on_saved(series_ref, filename, number, _product_id, source):
+        job_status.record_download_file("kakao", series_id, title, number, source,
+                                        series_ref=series_ref, filename=filename)
+
     for batch in range(1, _KAKAO_MAX_BATCHES_PER_TITLE + 1):
         if not _subscription_active(series_id):
+            job_status.set_download_result("kakao", series_id, title, "deferred")
             return _stopped_subscription(title, result)
         cap, rest_minutes = download_pacing.limits(settings)  # 설정 화면에서 바꾼 값이 있으면 그 값(배치마다 다시 읽어서 재시작 없이 적용)
         max_episodes = cap if cap > 0 else _KAKAO_UNLIMITED_EPISODES
@@ -95,14 +113,18 @@ async def _download_kakao_title(client, settings, webtoon: dict, root: str, fail
                 on_progress=lambda line, t=title: job_status.log_line("download", f"[{t}] {line}"),
                 use_rental_tickets=use_rental_tickets,
                 should_continue=lambda: _subscription_active(series_id),
+                on_saved=on_saved,
+                recover_waitfree_only=recover_waitfree_only,
             )
         except kakao_page_auth.KakaoAuthPending:
+            job_status.set_download_result("kakao", series_id, title, "blocked_auth")
             raise
         except Exception as e:
             log.error("카카오페이지 웹툰(series_id=%s) 다운로드 중 예외 — 다음으로 진행: %s", series_id, e)
             job_status.log_line("download", f"[{title}] 처리 중 오류: {e}")
             failures.append({"title_name": title, "episode_no": None, "subtitle": str(e)})
             workflow_progress.fail("카카오페이지 다운로드 처리 중 오류가 발생했습니다.")
+            job_status.set_download_result("kakao", series_id, title, "failed")
             if result is not None:
                 result.error = str(e)
             return result
@@ -114,11 +136,15 @@ async def _download_kakao_title(client, settings, webtoon: dict, root: str, fail
         if session is not None:
             await _notify_kakao_rental_used(session, webtoon, result)
         if getattr(result, "stopped_reason", None) or not _subscription_active(series_id):
+            job_status.set_download_result("kakao", series_id, title, "deferred")
             return _stopped_subscription(title, result)
         if result.error is not None or result.failed is not None:
             return result
+        if result.waitfree_pending is not None:
+            workflow_progress.update(state="retry_wait", error="기다무 열람권 확인 대기")
+            return result
         remaining = _kakao_remaining_free(result)
-        if remaining <= 0:
+        if remaining <= 0 or recover_waitfree_only:
             break
         if batch == _KAKAO_MAX_BATCHES_PER_TITLE:
             job_status.log_line("download", f"[{title}] 한 번에 받을 배치가 너무 많아 여기서 멈춥니다(남은 {remaining}화는 다음 실행에서)")
@@ -190,7 +216,8 @@ def _kakao_download_summary(total: int, results: list, use_rental_tickets: bool)
 
 
 async def _download_kakao_subscriptions(
-    settings, failures: list[dict], *, skip_waiting: bool = False, now: datetime | None = None, only: list[dict] | None = None
+    settings, failures: list[dict], *, skip_waiting: bool = False, now: datetime | None = None,
+    only: list[dict] | None = None, recover_waitfree_only: bool = False,
 ) -> list[tuple[dict, object]]:
     """구독 중인 카카오페이지 작품을 폴더 규칙(폴더 없음 → 처음부터 / 파일 여러 개 → 누락 회차 / 파일 1개 → 그 이후)
     으로 받는다(이미 받은 회차는 다시 받지 않는다). 다운로드 스케줄의 대상에 카카오페이지가 들어 있을 때만 불리고,
@@ -199,10 +226,12 @@ async def _download_kakao_subscriptions(
     if skip_waiting:
         # 기다무 충전 시각에 맞춰 받기가 켜져 있으면, 충전 시각 전인 작품은 정기 다운로드가 건너뛴다(그 시각에 맞춰 따로 받는다). 수동 실행은 건너뛰지 않는다.
         current = now or datetime.now(timezone.utc)
-        waiting = [w for w in subscribed if waitfree_sync.is_waiting(w, current)]
+        waiting = [w for w in subscribed if not waitfree_sync.has_receipt(w["title_id"]) and waitfree_sync.is_waiting(w, current)]
         if waiting:
             subscribed = [w for w in subscribed if w not in waiting]
             job_status.log_line("download", f"충전 시각 전인 기다무 작품 {len(waiting)}개는 건너뜁니다(충전 시각에 맞춰 따로 받습니다)")
+            for webtoon in waiting:
+                job_status.set_download_result("kakao", webtoon["title_id"], webtoon["title"], "waitfree_waiting")
     if not subscribed:
         return []
 
@@ -247,13 +276,14 @@ async def _download_kakao_subscriptions(
                 reason = login_problem or getattr(client, 'last_problem', None) or 'login_check_failed'
                 raise kakao_page_auth.KakaoAuthPending(state, reason, getattr(client, 'credential_version', None))
 
-            use_rental_tickets = repository.is_kakao_rental_ticket_auto_use_enabled()
+            use_rental_tickets = not recover_waitfree_only and repository.is_kakao_rental_ticket_auto_use_enabled()
             if use_rental_tickets:
                 job_status.log_line("download", "대여권 자동 사용이 켜져 있습니다 — 기다무로 못 여는 회차는 작품의 보유 대여권으로 엽니다")
             results = []  # 작품별 결과(예외로 중단되면 None) — 끝에 요약 한 줄을 남긴다
             for webtoon in subscribed:
                 try:
-                    result = await _download_kakao_title(client, settings, webtoon, root, failures, use_rental_tickets=use_rental_tickets, session=session)
+                    result = await _download_kakao_title(client, settings, webtoon, root, failures,
+                        use_rental_tickets=use_rental_tickets, session=session, recover_waitfree_only=recover_waitfree_only)
                 except kakao_page_auth.KakaoAuthPending as exc:
                     if exc.state != 'unknown' or len(subscribed) == 1:
                         raise
@@ -267,6 +297,9 @@ async def _download_kakao_subscriptions(
                 kakao_page_download.persist_refreshed_cookies(client)
                 if result is None or getattr(result, "stopped_reason", None):
                     continue
+                if recover_waitfree_only:
+                    await asyncio.sleep(settings.delay_seconds)
+                    continue
                 if (result.error is None and result.failed is None and _kakao_remaining_free(result) <= 0
                         and (result.downloaded or result.nothing_left)):
                     clear_failed_download("kakao", webtoon["title_id"])
@@ -278,7 +311,8 @@ async def _download_kakao_subscriptions(
                 await _notify_kakao_caught_up(session, webtoon, result)
                 await asyncio.sleep(settings.delay_seconds)
             job_status.log_line("download", _kakao_download_summary(len(subscribed), results, use_rental_tickets))
-        await _notify_kakao_newly_finished()
+        if not recover_waitfree_only:
+            await _notify_kakao_newly_finished()
     return list(zip(subscribed, results))
 
 

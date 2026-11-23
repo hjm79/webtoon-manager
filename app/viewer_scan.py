@@ -9,6 +9,8 @@ import logging
 from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
+import aiohttp
+
 from app import job_status, repository, viewer_connection, webtoon_server_client
 from app.json_setting import JsonSetting
 from app.crypto import decrypt, encrypt
@@ -21,6 +23,7 @@ MAX_WAIT_KEY = "viewer_scan_max_wait_minutes"
 DEFAULT_MAX_WAIT_MINUTES = 45
 MAX_WAIT_LIMIT_MINUTES = 240
 _SERVER_URL_KEY = "webtoon_server_url"
+_HISTORY_PROBE_LOCK = asyncio.Lock()
 
 
 def is_enabled() -> bool:
@@ -58,6 +61,40 @@ def is_ready() -> bool:
         return is_enabled() and bool(viewer_connection.internal_base(repository.get_setting(_SERVER_URL_KEY))) and bool(get_token())
     except ValueError:
         return False
+
+
+async def confirm_history_files(history: list[dict]) -> None:
+    """Mark saved episodes only when the integrated viewer can open their exact ZIP."""
+    from app.repository.history import mark_history_files_indexed
+
+    pending = {}
+    for entry in history:
+        for title in entry["download_details"].get("titles", ()):
+            for episode in title["episodes"]:
+                if not episode["indexed"]:
+                    key = (title["platform"], episode["series_ref"], episode["filename"])
+                    pending.setdefault(key, []).append((entry["id"], episode))
+    if not pending or not viewer_connection.integrated() or not is_ready() or _HISTORY_PROBE_LOCK.locked():
+        return
+    files = list(pending)
+    confirmed = set()
+    base_url, token = viewer_connection.internal_base(), get_token()
+    async with _HISTORY_PROBE_LOCK, aiohttp.ClientSession() as session:
+        try:
+            async with asyncio.timeout(4):
+                for start in range(0, len(files), 128):
+                    confirmed.update(await webtoon_server_client.confirm_indexed_chapters(
+                        session, base_url, token, files[start:start + 128],
+                    ))
+        except TimeoutError:
+            pass  # The history remains available and an unconfirmed file can be checked again.
+    by_entry = {}
+    for key in confirmed:
+        for entry_id, episode in pending[key]:
+            episode["indexed"] = True
+            by_entry.setdefault(entry_id, set()).add(key)
+    for entry_id, keys in by_entry.items():
+        await asyncio.to_thread(mark_history_files_indexed, entry_id, keys)
 
 
 # ── 요청/진행 상태 ───────────────────────────────────────────────────

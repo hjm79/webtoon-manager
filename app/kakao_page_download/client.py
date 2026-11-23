@@ -13,8 +13,9 @@ from datetime import datetime, timezone
 import aiohttp
 from yarl import URL
 
-from app import kakao_api, kakao_page_auth
+from app import kakao_api, kakao_page_auth, waitfree_sync
 from app.file_utils import episode_image_format
+from app.repository import waitfree_receipts
 
 from app.kakao_page_download.models import (
     ABOUT_URL,
@@ -29,6 +30,7 @@ from app.kakao_page_download.models import (
     TicketInfo,
     VIEWER_DATA_URL,
     WAITFREE_TICKET_TYPE,
+    WaitFreeAccess,
     _IMAGE_RETRIES,
     _KST,
     _LIST_WINDOW_SIZE,
@@ -339,24 +341,64 @@ class KakaoPageClient:
             return None
         return ready.get("result") or {}
 
-    async def use_waitfree_ticket(self, product_id: int) -> tuple[bool, str]:
-        """회차 하나를 기다무 대여권으로 연다. (성공 여부, 사람이 읽을 이유). 이 회차에 실제로 쓸 수 있는 이용권이
-        기다무(RT05)라고 서버가 알려줄 때만 쓴다 — 선물권 등 다른 이용권이나 결제가 필요한 경우는 쓰지 않는다."""
+    async def check_waitfree_receipt(self, series_id: int, product_id: int) -> WaitFreeAccess:
+        """Use the current login's read access as evidence for this exact product."""
+        receipt = waitfree_receipts.get(series_id, product_id)
+        now = datetime.now(timezone.utc)
+        retry_at = waitfree_sync.receipt_retry_at(now)
+        try:
+            result = await self._ready_to_use(product_id, "기다무 사용 확인")
+        except kakao_page_auth.KakaoAuthPending as exc:
+            if exc.state != 'unknown':
+                raise
+            result = None
+        access_type = ((result or {}).get("single") or {}).get("read_access_type")
+        if access_type == "RAT2":
+            waitfree_receipts.confirm(series_id, product_id, retry_at)
+            return WaitFreeAccess("opened")
+
+        if receipt is not None and receipt["retry_at"] is not None:
+            locked = access_type in ("RAT1", "RAT3")
+            if locked and (receipt["state"] == "opened" or receipt["retry_at"] <= now.isoformat()):
+                # A second confirmed locked result leaves only daily/manual checks enabled.
+                retry_at = None
+            elif locked:
+                retry_at = receipt["retry_at"]
+            waitfree_receipts.set_retry(series_id, product_id, retry_at)
+        return WaitFreeAccess("checking", "기다무 사용 결과 확인 대기")
+
+    async def use_waitfree_ticket(self, series_id: int, product_id: int, *, should_continue=None) -> WaitFreeAccess:
+        """Send one RT05 request after saving a durable guard. Reconcile a lost response with GET."""
+        self.last_waitfree_charged_at = None
+        if waitfree_receipts.get(series_id, product_id) is not None:
+            return await self.check_waitfree_receipt(series_id, product_id)
         result = await self._ready_to_use(product_id, "이용권 확인")
         if result is None:
-            return False, "이용권 상태를 확인하지 못했습니다"
-        if (result.get("single") or {}).get("waitfree_block"):
-            return False, "기다무로 열 수 없는 회차입니다"
+            return WaitFreeAccess("unavailable", "이용권 상태를 확인하지 못했습니다")
+        single = result.get("single") or {}
+        if single.get("read_access_type") == "RAT2":
+            return WaitFreeAccess("opened")
+        if single.get("waitfree_block"):
+            return WaitFreeAccess("unavailable", "기다무로 열 수 없는 회차입니다")
         ticket_type = ((result.get("available") or {}).get("ticket_rental_type"))
         if ticket_type != WAITFREE_TICKET_TYPE:
-            return False, "기다무를 쓸 수 없습니다" + (f"(가능한 이용권: {ticket_type})" if ticket_type else "")
-        status, used = await self._request_json(
+            return WaitFreeAccess("unavailable", "기다무를 쓸 수 없습니다" + (f"(가능한 이용권: {ticket_type})" if ticket_type else ""))
+        if should_continue is not None and not should_continue():
+            return WaitFreeAccess("unavailable")
+        self._ensure_current()
+        if not waitfree_receipts.claim(series_id, product_id, waitfree_sync.receipt_retry_at()):
+            if waitfree_receipts.get(series_id, product_id) is not None:
+                return await self.check_waitfree_receipt(series_id, product_id)
+            return WaitFreeAccess("checking", "같은 작품의 이전 기다무 사용 결과 확인 대기")
+        _, used = await self._request_json(
             "POST", TICKET_USE_URL, data={"product_id": product_id, "ticket_type": WAITFREE_TICKET_TYPE}, label=f"기다무 사용 product_id={product_id}"
         )
-        if not used or used.get("result_code") != 0:
-            return False, f"기다무 사용에 실패했습니다(HTTP {status})"
-        self.last_waitfree_charged_at = (used.get("result") or {}).get("waitfree_charged_at")  # 다음 충전 시각 — 이 시각에 맞춰 받기에 쓴다
-        return True, "기다무로 열었습니다"
+        if used and used.get("result_code") == 0:
+            waitfree_receipts.confirm(series_id, product_id, waitfree_sync.receipt_retry_at())
+            self.last_waitfree_charged_at = (used.get("result") or {}).get("waitfree_charged_at")
+            return WaitFreeAccess("opened", used_now=True)
+        checked = await self.check_waitfree_receipt(series_id, product_id)
+        return WaitFreeAccess("opened", used_now=True) if checked.state == "opened" else checked
 
     async def use_rental_ticket(self, product_id: int) -> tuple[bool, str, int | None]:
         """회차 하나를 일반 대여권(RT01)으로 연다. (성공 여부, 사람이 읽을 이유, 이 작품에 남은 대여권 수 또는 None).

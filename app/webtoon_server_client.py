@@ -94,6 +94,25 @@ async def fetch_read_numbers(
 _SCAN_HEADER = "X-Integration-Token"
 
 
+async def confirm_indexed_chapters(session: aiohttp.ClientSession, base_url: str, token: str,
+                                   files: list[tuple[str, str, str]]) -> set[tuple[str, str, str]]:
+    payload = {"chapters": [{"platform": platform, "series_ref": folder, "filename": filename}
+                            for platform, folder, filename in files]}
+    url = viewer_connection.internal_base(base_url) + "/api/integration/indexed-chapters"
+    try:
+        async with session.post(url, json=payload, headers={_SCAN_HEADER: token},
+                                allow_redirects=False, timeout=aiohttp.ClientTimeout(total=3)) as response:
+            if response.status != 200:
+                return set()
+            data = await response.json()
+    except (aiohttp.ClientError, TimeoutError, ValueError):
+        return set()
+    confirmed = data.get("confirmed") if isinstance(data, dict) else None
+    if not isinstance(confirmed, list):
+        return set()
+    return {files[index] for index in confirmed if type(index) is int and 0 <= index < len(files)}
+
+
 async def start_scan(session: aiohttp.ClientSession, base_url: str, token: str, timeout_seconds: int,
                      *, request_id: str | None = None) -> str:
     """뷰어에 스캔을 시킨다: POST {base_url}/api/integration/rescan (헤더 X-Integration-Token). 스캔이 오래 걸려도 응답은 바로 온다.

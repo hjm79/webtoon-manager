@@ -165,7 +165,7 @@ async def kakao_checks_before_waitfree_and_each_rental():
         async def ticket_info(self, series_id):
             active["value"] = False
             return NS(waitfree_ready=True)
-        async def use_waitfree_ticket(self, product_id):
+        async def use_waitfree_ticket(self, series_id, product_id, **kwargs):
             raise AssertionError("unsubscribe during ticket lookup must not consume a ticket")
         async def use_rental_ticket(self, product_id):
             calls.append(product_id)
@@ -177,9 +177,8 @@ async def kakao_checks_before_waitfree_and_each_rental():
         ep.waitfree_blocked = True
     waitfree = episode(6)
     downloaded, items = [], []
-    opened, failed = await runner._download_first_locked_with_waitfree(
-        Client(), 402, waitfree, ROOT, downloaded, items, None, should_continue=lambda: active["value"])
-    assert opened is None and failed is None and downloaded == []
+    access = await runner._waitfree_access(Client(), 402, waitfree, False, should_continue=lambda: active["value"])
+    assert access.state == "unavailable" and downloaded == []
 
     active["value"] = True
     async def download(client, series_id, ep, folder):

@@ -24,7 +24,8 @@ use_posts = lambda site: [p for p in site.posts if p[0].endswith("ticket/use")]
 
 async def main():
     root = lambda: str(Path(tempfile.mkdtemp()))
-    run = lambda site, **k: kp.run_download(client(site), series_id=1, title=None, download_root=root(), **({"max_episodes": 20} | k))
+    series_ids = iter(range(1, 8))
+    run = lambda site, **k: kp.run_download(client(site), series_id=next(series_ids), title=None, download_root=root(), **({"max_episodes": 20} | k))
 
     # Scenario 1: 2번이 잠겨 있고 기다무가 충전돼 있으면 1 → (2를 기다무로 열어) 2 → 3 순서로 받는다(예전에는 1, 3, 2)
     site = Site([item(1, free=True), item(2), item(3, free=True)], waitfree=True)

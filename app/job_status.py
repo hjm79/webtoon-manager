@@ -7,6 +7,7 @@ job_history 테이블에도 남긴다 — 스케줄대로 자동 실행된 잡�
 성공했는지를 나중에(설정 페이지를 안 보고 있었어도) 확인할 수 있어야 하기 때문이다.
 """
 
+import json
 import logging
 import threading
 from dataclasses import dataclass, field
@@ -25,6 +26,8 @@ class _JobStatus:
     started_at: str | None = None
     finished_at: str | None = None
     log: list[str] = field(default_factory=list)
+    download_slot: dict | None = None
+    title_results: dict[tuple[str, str], dict] = field(default_factory=dict)
 
 
 _statuses: dict[str, _JobStatus] = {
@@ -51,6 +54,59 @@ def start(job_name: str) -> None:
         st.started_at = _now()
         st.finished_at = None
         st.log = []
+        st.download_slot = None
+        st.title_results = {}
+
+
+def set_download_slot(scheduled_at: int, platform: str) -> None:
+    from app.db import fetchone
+
+    row = fetchone("SELECT download_details FROM scheduled_download_slots WHERE platform=? AND scheduled_at=?",
+                   (platform, scheduled_at))
+    titles = json.loads(row["download_details"]).get("titles", ()) if row else ()
+    with _lock:
+        status = _statuses["download"]
+        status.download_slot = {"scheduled_at": scheduled_at, "platform": platform}
+        status.title_results = {(title["platform"], title["title_id"]): title for title in titles}
+
+
+def _persist_slot_details() -> None:
+    """Preserve each published file if the reserved run is interrupted before finish."""
+    from app.db import write_transaction
+
+    status = _statuses["download"]
+    if status.download_slot is not None:
+        with write_transaction() as conn:
+            conn.execute(
+                """UPDATE scheduled_download_slots SET download_details=?
+                   WHERE platform=? AND scheduled_at=? AND state='running'""",
+                (json.dumps({"titles": list(status.title_results.values())}), status.download_slot["platform"],
+                 status.download_slot["scheduled_at"]),
+            )
+
+
+def _download_title(platform: str, title_id: str | int, title: str) -> dict:
+    return _statuses["download"].title_results.setdefault(
+        (platform, str(title_id)),
+        {"platform": platform, "title_id": str(title_id), "title": title, "outcome": "saved", "episodes": []},
+    )
+
+
+def set_download_result(platform: str, title_id: str | int, title: str, outcome: str) -> None:
+    with _lock:
+        result = _download_title(platform, title_id, title)
+        result["outcome"] = "saved" if outcome == "up_to_date" and result["episodes"] else outcome
+        _persist_slot_details()
+
+
+def record_download_file(platform: str, title_id: str | int, title: str, number: int, source: str,
+                         *, series_ref: str, filename: str) -> None:
+    with _lock:
+        episodes = _download_title(platform, title_id, title)["episodes"]
+        if not any((episode["series_ref"], episode["filename"]) == (series_ref, filename) for episode in episodes):
+            episodes.append({"number": number, "source": source, "series_ref": series_ref, "filename": filename,
+                             "indexed": False})
+            _persist_slot_details()
 
 
 def log_line(job_name: str, line: str) -> None:
@@ -85,20 +141,26 @@ def add_finish_listener(listener) -> None:
         _finish_listeners.append(listener)
 
 
-def finish(job_name: str, success: bool, *, outcome: Literal["partial", "cancelled"] | None = None) -> None:
+def finish(job_name: str, success: bool, *,
+           outcome: Literal["partial", "cancelled", "blocked_auth", "blocked_storage", "retry_wait", "waitfree_pending"] | None = None) -> None:
     status = outcome or ("success" if success else "error")
     with _lock:
         st = _statuses[job_name]
         st.status = status
         st.finished_at = _now()
         started_at, finished_at, log_copy = st.started_at, st.finished_at, list(st.log)
+        details = {
+            "slot": st.download_slot,
+            "titles": list(st.title_results.values()),
+        } if job_name == "download" and (st.download_slot or st.title_results) else None
 
     # DB 쓰기는 락 밖에서 — repository의 write_transaction이 자체적으로 직렬화하므로
     # job_status의 락을 오래 붙잡을 필요가 없다.
     from app import repository  # 순환 import 방지용 지연 import
 
     try:
-        repository.add_job_history(job_name, started_at or finished_at, finished_at, status, log_copy)
+        repository.add_job_history(job_name, started_at or finished_at, finished_at, status, log_copy,
+                                   download_details=details)
     except Exception as e:
         log.warning("실행 이력 저장 실패 (%s): %s", job_name, e)  # 이력 저장 실패가 잡 자체의 실행 결과에 영향을 주면 안 되지만, 흔적은 남긴다
 

@@ -71,7 +71,7 @@ class FakeClient:
     async def viewer_image_urls(self, series_id, product_id): return [f"u{product_id}"]
     async def download_image(self, url): return b"x", "image/jpeg"
     async def ticket_info(self, series_id): return kp.TicketInfo(waitfree_ready=self.ticket_ready)
-    async def use_waitfree_ticket(self, product_id): self.used.append(product_id); return True, ""
+    async def use_waitfree_ticket(self, series_id, product_id, **kwargs): self.used.append(product_id); return kp.models.WaitFreeAccess("opened", used_now=True)
     async def fetch_about(self, series_id): return None
 async def no_metadata(*a, **k): return None
 kp.runner.write_series_metadata = no_metadata

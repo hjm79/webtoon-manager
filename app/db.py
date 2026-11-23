@@ -147,9 +147,33 @@ CREATE TABLE IF NOT EXISTS job_history (
     started_at TEXT NOT NULL,
     finished_at TEXT NOT NULL,
     status TEXT NOT NULL,         -- success | error
-    log TEXT NOT NULL DEFAULT '[]'  -- JSON 배열 (그 실행의 로그 라인들)
+    log TEXT NOT NULL DEFAULT '[]', -- JSON 배열 (그 실행의 로그 라인들)
+    download_details TEXT NOT NULL DEFAULT '{}'
 );
 CREATE INDEX IF NOT EXISTS idx_job_history_job_name ON job_history(job_name, started_at DESC);
+
+CREATE TABLE IF NOT EXISTS download_schedule_rules (
+    rule_key TEXT PRIMARY KEY,
+    active_since INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS scheduled_download_slots (
+    platform TEXT NOT NULL,
+    scheduled_at INTEGER NOT NULL,
+    state TEXT NOT NULL CHECK (state IN ('queued','running','blocked_auth','blocked_storage','success','error','expired','cancelled')),
+    attempts INTEGER NOT NULL DEFAULT 0,
+    retry_at INTEGER,
+    reason TEXT NOT NULL DEFAULT '',
+    download_details TEXT NOT NULL DEFAULT '{}',
+    PRIMARY KEY (platform, scheduled_at)
+);
+
+CREATE TABLE IF NOT EXISTS kakao_waitfree_receipts (
+    series_id INTEGER NOT NULL,
+    product_id INTEGER NOT NULL,
+    state TEXT NOT NULL CHECK(state IN ('checking','opened')),
+    retry_at TEXT,
+    PRIMARY KEY (series_id, product_id)
+);
 
 CREATE TABLE IF NOT EXISTS episode_history (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -202,6 +226,7 @@ _MIGRATIONS = [
     ("webtoons", "new_episode_seen_no", "ALTER TABLE webtoons ADD COLUMN new_episode_seen_no INTEGER"),
     ("kakao_webtoons", "new_episode_seen_no", "ALTER TABLE kakao_webtoons ADD COLUMN new_episode_seen_no INTEGER"),
     ("episode_history", "platform", "ALTER TABLE episode_history ADD COLUMN platform TEXT NOT NULL DEFAULT 'naver'"),
+    ("job_history", "download_details", "ALTER TABLE job_history ADD COLUMN download_details TEXT NOT NULL DEFAULT '{}'"),
     ("archive_targets", "display_name", "ALTER TABLE archive_targets ADD COLUMN display_name TEXT NOT NULL DEFAULT ''"),
     ("archive_targets", "filename_template_preset_id", "ALTER TABLE archive_targets ADD COLUMN filename_template_preset_id INTEGER"),
 ]

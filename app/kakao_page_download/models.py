@@ -8,7 +8,7 @@ import logging
 import re
 import zipfile
 from functools import lru_cache
-from typing import NamedTuple
+from typing import Literal, NamedTuple
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -121,6 +121,13 @@ class TicketInfo:
     waitfree_period_minutes: int = 0  # 기다무가 다시 충전되는 주기(작품마다 3시간/1일/3일 등으로 다르다)
 
 
+@dataclass(frozen=True)
+class WaitFreeAccess:
+    state: Literal["opened", "checking", "unavailable"]
+    reason: str = ""
+    used_now: bool = False
+
+
 @dataclass
 class ExistingFile:
     number: int
@@ -156,6 +163,13 @@ class DownloadPlan:
     existing_count: int = 0
 
 
+class SavedFile(NamedTuple):
+    episode_number: int
+    product_id: int
+    filename: str
+    source: str
+
+
 @dataclass
 class RunResult:
     downloaded: list[int]
@@ -174,6 +188,8 @@ class RunResult:
     stopped_reason: str | None = None  # 구독 다운로드에서 다음 회차를 시작하지 않은 이유
     total_downloaded: int | None = None
     total_rental_used: int | None = None
+    waitfree_pending: int | None = None
+    saved_files: list[SavedFile] = field(default_factory=list)
 
     @property
     def caught_up_episode(self) -> "Episode | None":
@@ -187,8 +203,18 @@ class RunResult:
         """이 잠긴 회차를 열려면 대여권이 필요한가 — 기다무로 못 여는 회차(기다무가 없는 작품이거나 기다무 불가 회차). 숨김/"N일 후 무료" 회차는 기다리면 열리므로 제외."""
         return not episode.hidden and not free_date_of(episode) and (not self.waitfree_supported or episode.waitfree_blocked)
 
-    def _opened_numbers(self) -> set[int]:
-        return set(self.rental_used) | ({self.ticket_used} if self.ticket_used is not None else set())
+    def _remaining_locked(self) -> list[Episode]:
+        if self.saved_files:
+            saved = {file.product_id for file in self.saved_files}
+            return [episode for episode in self.plan.locked if episode.product_id not in saved]
+        opened = set(self.rental_used) | {self.ticket_used}
+        return [episode for episode in self.plan.locked if episode.number not in opened]
+
+    def remaining_accessible(self) -> int:
+        if self.saved_files:
+            saved = {file.product_id for file in self.saved_files}
+            return sum(episode.product_id not in saved for episode in self.plan.to_download)
+        return len({e.number for e in self.plan.to_download} - set(self.downloaded))
 
     @property
     def ticket_needed(self) -> "Episode | None":
@@ -196,12 +222,11 @@ class RunResult:
         - 대여권 자동 사용이 꺼진 실행: 잠긴 회차 중 가장 앞의 것이 대여권이 필요한 회차일 때(기다무로 열 수 있는 회차 = 충전 대기나 "N일 후 무료"는 기다리면
           자동으로 이어지므로 해당하지 않는다).
         - 켜진 실행: 기다무 대기 회차는 건너뛰므로, 대여권으로 열려고 했는데 보유 대여권이 0장이어서 못 연 첫 회차(보유 수를 확인한 적이 없거나 아직 남았으면 단정하지 않는다)."""
-        if self.error is not None or self.failed is not None or self.stopped_reason:
+        if self.error is not None or self.failed is not None or self.stopped_reason or self.waitfree_pending is not None:
             return None
-        opened = self._opened_numbers()
-        if len(self.downloaded) - len(opened) < len(self.plan.to_download):
+        if self.remaining_accessible():
             return None
-        remaining = [episode for episode in self.plan.locked if episode.number not in opened]
+        remaining = self._remaining_locked()
         if self.rental_skip_mode:
             if self.rental_remaining != 0:
                 return None
@@ -215,18 +240,16 @@ class RunResult:
         """기다무 충전이나 "N일 후 무료"를 기다리는 잠긴 회차 수(열린 회차와 대여권이 필요한 회차는 뺀다) — 실행 요약에 쓴다."""
         if self.stopped_reason:
             return 0
-        opened = self._opened_numbers()
-        return sum(1 for episode in self.plan.locked if episode.number not in opened and not self._needs_ticket(episode))
+        return sum(1 for episode in self._remaining_locked()
+                   if episode.number != self.waitfree_pending and not self._needs_ticket(episode))
 
     @property
     def nothing_left(self) -> bool:
         """이번 실행 뒤 자동으로 받을 회차가 더 남지 않았다 — 실패/오류가 없고, 받을 수 있던 회차를 다 받았고, 잠긴 회차가 없다
         (기다무/대여권으로 연 회차는 잠긴 회차 중 하나였으므로 뺀다). 완결 확인 알림은 이때만 보낸다."""
-        if self.error is not None or self.failed is not None or self.stopped_reason:
+        if self.error is not None or self.failed is not None or self.stopped_reason or self.waitfree_pending is not None:
             return False
-        opened = self._opened_numbers()  # 기다무/대여권으로 막 열어 받은 회차는 잠긴 회차 중 하나였으므로 뺀다
-        remaining_locked = sum(1 for episode in self.plan.locked if episode.number not in opened)
-        return remaining_locked <= 0 and len(self.downloaded) - len(opened) >= len(self.plan.to_download)
+        return not self._remaining_locked() and not self.remaining_accessible()
 
 
 @dataclass
@@ -241,6 +264,7 @@ class SelectedResult:
     rental_remaining: int | None = None  # 이 작품에 남은 대여권 수(대여권을 써 본 경우에만 안다)
     not_found: list[int] = field(default_factory=list)
     title: str = ""
+    waitfree_pending: list[int] = field(default_factory=list)
 
 
 def _file_safe(subtitle: str) -> str:

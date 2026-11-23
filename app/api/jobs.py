@@ -3,8 +3,9 @@
 
 import asyncio
 import logging
+from datetime import datetime, timezone
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel
 
 from app import (
@@ -14,6 +15,7 @@ from app import (
     repository,
     schedule_config,
     tracker,
+    viewer_scan,
 )
 from app import scheduler as scheduler_mod
 from app.config import get_settings
@@ -86,9 +88,33 @@ async def jobs_status():
 
 
 @router.get("/jobs/history")
-async def jobs_history(limit_per_job: int = 10):
+async def jobs_history(limit_per_job: int = Query(10, ge=1, le=30)):
     """스케줄대로 자동 실행된 잡이 실제로 돌았는지/성공했는지 나중에 확인할 수 있는 이력."""
-    return await asyncio.to_thread(repository.list_job_history, limit_per_job)
+    history = await asyncio.to_thread(repository.list_job_history, limit_per_job)
+    await viewer_scan.confirm_history_files(history)
+    for entry in history:
+        for title in entry["download_details"].get("titles", ()):
+            for episode in title["episodes"]:
+                episode.pop("series_ref")
+                episode.pop("filename")
+    from app.repository.scheduled_download import list_recent_slots
+
+    slots = await asyncio.to_thread(list_recent_slots, limit_per_job * 2)
+    logged_slots = {(slot["platform"], slot["scheduled_at"]) for entry in history
+                    if entry["status"] in {"success", "error", "partial", "cancelled"}
+                    and (slot := entry["download_details"].get("slot"))}
+    for slot in slots:
+        if slot["state"] == "success" or (slot["state"] == "error" and not slot["reason"]):
+            continue
+        if slot["state"] in {"error", "cancelled"} and (slot["platform"], slot["scheduled_at"]) in logged_slots:
+            continue
+        started_at = datetime.fromtimestamp(slot["scheduled_at"], timezone.utc).isoformat()
+        history.append({
+            "id": None, "job_name": "download", "started_at": started_at, "finished_at": None,
+            "status": slot["state"], "log": [],
+            "download_details": {"slot": {key: slot[key] for key in ("platform", "scheduled_at", "retry_at")}},
+        })
+    return sorted(history, key=lambda entry: entry["started_at"], reverse=True)
 
 
 @router.delete("/jobs/history/{entry_id}")

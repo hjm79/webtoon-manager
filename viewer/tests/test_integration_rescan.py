@@ -43,6 +43,31 @@ def test_token_required(client, monkeypatch):
     assert client.get("/api/integration/scan-status", headers=H("secret")).status_code == 200
 
 
+def test_indexed_chapters_requires_readable_exact_zip(library, monkeypatch):
+    from app.main import app
+
+    client = TestClient(app)
+    monkeypatch.setenv("INTEGRATION_TOKEN", "secret")
+    route = "/api/integration/indexed-chapters"
+    folder = library / "kakao" / "작품"
+    filename = "0002_2화 [kp-exact].zip"
+    path = folder / filename
+    make_chapter_zip(str(path), page_count=1)
+    payload = {"chapters": [
+        {"platform": "kakao", "series_ref": folder.name, "filename": "0002_2화.zip"},
+        {"platform": "kakao", "series_ref": folder.name, "filename": filename},
+        {"platform": "naver", "series_ref": folder.name, "filename": filename},
+    ]}
+    assert client.post(route, json=payload, headers=H("wrong")).status_code == 403
+    assert client.post(route, json=payload, headers=H("secret")).json() == {"confirmed": []}
+    assert client.post("/api/rescan").status_code == 200
+    assert client.post(route, json=payload, headers=H("secret")).json() == {"confirmed": [1]}
+    chapter_id = scan.make_id("kakao", folder.name, filename)
+    assert client.get(f"/api/chapters/{chapter_id}/pages/0").headers["content-type"] == "image/jpeg"
+    path.unlink()
+    assert client.post(route, json=payload, headers=H("secret")).json() == {"confirmed": []}
+
+
 def test_start_returns_immediately_and_reports_progress(library, monkeypatch):
     """스캔을 시작하는 요청은 스캔이 끝나기를 기다리지 않고, 진행 중에는 running=True, 끝나면 False + 끝난 시각. 진행 중에 다시 요청하면 새로 시작하지 않는다"""
     monkeypatch.setenv("INTEGRATION_TOKEN", "secret")

@@ -270,6 +270,7 @@ async def _run_kakao_manual_download(series_id: int, numbers: list[int], use_ren
         job_status.log_line(job, text)
 
     success = False
+    outcome = None
     try:
         async with kakao_page_download.download_lock:
             problem = await asyncio.to_thread(download_roots.download_root_problem, "kakao", settings)
@@ -304,17 +305,20 @@ async def _run_kakao_manual_download(series_id: int, numbers: list[int], use_ren
             f"[{result.title}] 받음 {len(result.downloaded)}개(그 중 다시 받아 교체 {len(result.replaced)}개) / "
             f"실패 {len(result.failed)}개 / 잠겨서 건너뜀 {len(result.skipped_locked)}개"
             + (f" / 기다무로 연 회차 {len(result.ticket_used)}개" if result.ticket_used else "")
+            + (f" / 기다무 열람권 확인 대기 {len(result.waitfree_pending)}개" if result.waitfree_pending else "")
         )
         if result.rental_used:
             left = f", 남은 대여권 {result.rental_remaining}장" if result.rental_remaining is not None else ""
             log_line(f"[{result.title}] 대여권 {len(result.rental_used)}장 사용 ({', '.join(f'{n}번' for n in result.rental_used)}){left}")
-        success = not result.failed and not result.not_found
+        success = not result.failed and not result.not_found and not result.waitfree_pending
+        if result.waitfree_pending and not result.failed and not result.not_found:
+            outcome = "partial" if result.downloaded else "retry_wait"
     except Exception as e:
         log.exception("카카오페이지 수동 다운로드 중 예외")
         log_line(f"예기치 못한 오류: {e}")
     finally:
         log_line("수동 다운로드 종료")
-        job_status.finish(job, success=success)
+        job_status.finish(job, success=success, outcome=outcome)
 
 
 @router.post("/kakao-manual/run")

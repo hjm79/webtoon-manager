@@ -234,7 +234,7 @@ async def bounded_retries_and_manual_restart():
     webtoon = repository.get_kakao_webtoon(9911)
     received = []
 
-    async def waitfree_batch(due, now):
+    async def waitfree_batch(due, now, *, recover_waitfree_only=False):
         received.extend(due)
 
     with patch.object(waitfree_job.waitfree_sync, "is_enabled", return_value=True), \

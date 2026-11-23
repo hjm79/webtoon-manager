@@ -15,15 +15,24 @@ from app.repository.common import (
 _JOB_HISTORY_KEEP_PER_JOB = 30
 
 
-def add_job_history(job_name: str, started_at: str, finished_at: str, status: str, log: list[str]) -> None:
+def add_job_history(job_name: str, started_at: str, finished_at: str, status: str, log: list[str],
+                    *, download_details: dict | None = None) -> None:
     from app.log_redaction import redact_lines
 
     sanitized = redact_lines(log)
     with write_transaction() as conn:
         conn.execute(
-            "INSERT INTO job_history (job_name, started_at, finished_at, status, log) VALUES (?, ?, ?, ?, ?)",
-            (job_name, started_at, finished_at, status, json.dumps(sanitized)),
+            """INSERT INTO job_history (job_name, started_at, finished_at, status, log, download_details)
+               VALUES (?, ?, ?, ?, ?, ?)""",
+            (job_name, started_at, finished_at, status, json.dumps(sanitized), json.dumps(download_details or {})),
         )
+        slot = (download_details or {}).get("slot")
+        if slot and status in ("success", "error", "partial", "waitfree_pending"):
+            conn.execute(
+                """UPDATE scheduled_download_slots SET state=?, retry_at=NULL, reason='', download_details='{}'
+                   WHERE platform=? AND scheduled_at=? AND state='running'""",
+                ("success" if status in ("success", "waitfree_pending") else "error", slot["platform"], slot["scheduled_at"]),
+            )
         # 잡마다 최근 N개만 남기고 오래된 이력은 정리한다.
         conn.execute(
             """
@@ -56,6 +65,7 @@ def list_job_history(limit_per_job: int = 10) -> list[dict]:
                         "finished_at": r["finished_at"],
                         "status": r["status"],
                         "log": json.loads(r["log"] or "[]"),
+                        "download_details": json.loads(r["download_details"]),
                     }
                 )
     sanitized = iter(redact_lines([line for entry in results for line in entry["log"]]))
@@ -63,6 +73,20 @@ def list_job_history(limit_per_job: int = 10) -> list[dict]:
         entry["log"] = [next(sanitized) for _ in entry["log"]]
     results.sort(key=lambda r: r["started_at"], reverse=True)
     return results
+
+
+def mark_history_files_indexed(entry_id: int, confirmed: set[tuple[str, str, str]]) -> None:
+    with write_transaction() as conn:
+        row = conn.execute("SELECT download_details FROM job_history WHERE id=?", (entry_id,)).fetchone()
+        if row is None:
+            return
+        details = json.loads(row["download_details"])
+        for title in details.get("titles", ()):
+            for episode in title["episodes"]:
+                key = (title["platform"], episode["series_ref"], episode["filename"])
+                if key in confirmed:
+                    episode["indexed"] = True
+        conn.execute("UPDATE job_history SET download_details=? WHERE id=?", (json.dumps(details), entry_id))
 
 
 def delete_job_history_entry(entry_id: int) -> None:

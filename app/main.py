@@ -24,6 +24,7 @@ from app.discord_bot import start_bot, stop_bot
 from app.log_redaction import RedactingFilter
 from app import download_roots, kakao_catalog, kakao_records, kakao_page_auth, report_dispatch, repository
 from app.config import get_settings, warn_removed_env_variables
+from app.repository.scheduled_download import recover_interrupted
 from app.scheduler import create_scheduler
 from app.scheduler import download_job
 from app.tracker import ensure_default_tags_seeded
@@ -59,6 +60,7 @@ async def lifespan(app: FastAPI):
         logging.getLogger(__name__).exception("받은 회차 기록 만들기 실패(건너뜀)")
     # 다운로드 리포트는 이제 발송 시각 스케줄이 아니라 다운로드가 끝날 때 보낸다 — 작업이 끝나면 report_dispatch가 알도록 연결하고, 옛 발송 시각 설정은 지운다.
     report_dispatch.start()
+    recover_interrupted()
     scheduler = create_scheduler()
     scheduler.start()
     app.state.scheduler = scheduler

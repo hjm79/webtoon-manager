@@ -95,6 +95,7 @@ _ADMIN_GATE_ALLOWLIST = (
     "/api/lookup/read-state",
     "/api/integration/rescan",  # 토큰(INTEGRATION_TOKEN)으로 따로 인증한다 — 라우터에서 확인(routers/integration.py)
     "/api/integration/scan-status",
+    "/api/integration/indexed-chapters",
     "/api/embed/config",
 )
 

@@ -10,10 +10,13 @@
 
 import os
 import secrets
+from typing import Literal
+from zipfile import BadZipFile
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
+from pydantic import BaseModel, Field
 
-from .. import access_control, catalog, services
+from .. import access_control, catalog, scan, services
 
 # 공유 프로필에게는 이런 기능 자체가 존재하지 않아야 하므로 관리자 전용 라우터와 같은 방식으로 막는다(프로필 링크로는 404)
 router = APIRouter(dependencies=[Depends(access_control.require_admin)])
@@ -46,3 +49,37 @@ async def integration_scan_status(scan_id: str | None = Query(None, pattern=r"^[
     if scan_id is not None:
         status.update(services.integration_scan_result(scan_id))
     return status
+
+
+class DownloadedChapter(BaseModel):
+    platform: Literal["naver", "kakao"]
+    series_ref: str = Field(min_length=1, max_length=255)
+    filename: str = Field(min_length=1, max_length=255)
+
+
+class DownloadedChapters(BaseModel):
+    chapters: list[DownloadedChapter] = Field(max_length=128)
+
+
+@router.post("/api/integration/indexed-chapters", dependencies=[Depends(require_integration_token)])
+async def integration_indexed_chapters(payload: DownloadedChapters):
+    """Confirm the exact file can be opened from the current library index."""
+    confirmed = []
+    for index, chapter in enumerate(payload.chapters):
+        series = catalog.get_series(scan.make_id(chapter.platform, chapter.series_ref))
+        if not series or series.get("excluded"):
+            continue
+        chapter_id = scan.make_id(chapter.platform, chapter.series_ref, chapter.filename)
+        if not any(item["id"] == chapter_id and item["filename"] == chapter.filename
+                   for item in series["chapters"]):
+            continue
+        path = catalog.get_chapter_zip_path(chapter_id)
+        if path is None:
+            continue
+        try:
+            page = await services.run_platform_io(chapter.platform, services.read_chapter_page_bytes, path, 0)
+            if page and page[0]:
+                confirmed.append(index)
+        except (OSError, BadZipFile, RuntimeError):
+            continue
+    return {"confirmed": confirmed}

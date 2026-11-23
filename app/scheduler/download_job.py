@@ -9,6 +9,7 @@ import aiohttp
 
 from app import cookie_health, daily_plus, download_roots, job_status, kakao_page_auth, repository, retention, waitfree_sync, workflow_progress
 from app.config import get_settings
+from app.repository import scheduled_download as slots
 from app.repository.scoped_subscription import clear_failed_download
 
 from app.scheduler.kakao_download import (
@@ -24,13 +25,18 @@ log = logging.getLogger(__name__)
 _download_job_lock = asyncio.Lock()
 
 
-_DOWNLOAD_TARGET_PLATFORMS = {"naver": {"naver"}, "kakao": {"kakao"}, "both": {"naver", "kakao"}}
+DOWNLOAD_TARGET_PLATFORMS = {"naver": {"naver"}, "kakao": {"kakao"}, "both": {"naver", "kakao"}}
 _DOWNLOAD_RETRY_DELAYS = (60, 300)
+_SCHEDULE_RETRY_SECONDS = 300
 _TIMED_QUEUE_STATES = {"retry_wait", "retry_download", "blocked_storage"}
 
 
 class DownloadStorageBlocked(RuntimeError):
     """An otherwise valid queue entry must wait for its download volume."""
+
+
+class WaitFreeConfirmationPending(RuntimeError):
+    """An exact Kakao product may have opened while its response was lost."""
 
 
 _download_claimed_platforms: set[str] = set()  # 지금 실행 중이거나 순서를 기다리는 실행이 맡은 플랫폼
@@ -80,8 +86,7 @@ async def _run_queued_downloads() -> None:
         if download_busy() or kakao_page_download.download_lock.locked():
             await asyncio.sleep(1)
             continue
-        eligible = [row for row in items if row['state'] == 'queued' or
-                    (row['state'] in _TIMED_QUEUE_STATES and (row.get('retry_at') or 0) <= time.time())]
+        eligible = [row for row in items if _queued_title_ready(row)]
         if not eligible:
             if any(row['state'] in _TIMED_QUEUE_STATES for row in items):
                 await asyncio.sleep(1)
@@ -101,6 +106,9 @@ async def _run_queued_downloads() -> None:
         except DownloadStorageBlocked as exc:
             repository.update_download_queue(item["id"], state="blocked_storage", reason=str(exc), retry_at=time.time() + 60)
             continue
+        except WaitFreeConfirmationPending as exc:
+            _retain_failed_download(item, str(exc), retry_delay=60 * waitfree_sync.ERROR_MINUTES)
+            continue
         except asyncio.CancelledError:
             workflow_progress.fail("다운로드가 중단되었습니다. 다음 실행에서 이어받습니다.")
             job_status.finish("download", success=False)
@@ -119,10 +127,17 @@ async def _run_queued_downloads() -> None:
             _retain_failed_download(item, failure)
 
 
-def _retain_failed_download(item: dict, reason: str) -> None:
+def _queued_title_ready(row: dict) -> bool:
+    return row["state"] == "queued" or (
+        row["state"] in _TIMED_QUEUE_STATES and (row.get("retry_at") or 0) <= time.time()
+    )
+
+
+def _retain_failed_download(item: dict, reason: str, *, retry_delay: int | None = None) -> None:
     attempts = item.get("attempts", 0) + 1
     if attempts <= len(_DOWNLOAD_RETRY_DELAYS):
-        state, retry_at = "retry_download", time.time() + _DOWNLOAD_RETRY_DELAYS[attempts - 1]
+        delay = _DOWNLOAD_RETRY_DELAYS[attempts - 1] if retry_delay is None else retry_delay
+        state, retry_at = "retry_download", time.time() + delay
     else:
         state, retry_at = "failed", None
     repository.update_download_queue(item["id"], state=state, reason=reason, retry_at=retry_at, attempts=attempts)
@@ -154,8 +169,8 @@ def enqueue_reserved_title(platform: str, title_id: str, title: str) -> None:
         try:
             async with _download_job_lock:
                 await _run_download_job_impl({platform}, only_title=title_id)
-        except DownloadStorageBlocked:
-            pass  # Reported by the mount preflight.
+        except (DownloadStorageBlocked, WaitFreeConfirmationPending):
+            pass  # The preflight or receipt records the reason.
         except asyncio.CancelledError:
             workflow_progress.fail("다운로드가 중단되었습니다. 다음 실행에서 이어받습니다.")
             job_status.finish("download", success=False)
@@ -174,12 +189,12 @@ def enqueue_reserved_title(platform: str, title_id: str, title: str) -> None:
 
 
 async def run_download_job(target: str = "naver", scheduled: bool = False) -> None:
-    """target: naver | kakao | both(스케줄에서 고른 대상). 정기 스케줄과 '수동 실행' 버튼이 동시에 같은 플랫폼을
+    """수동 실행과 간격 반복 예약 실행. target: naver | kakao | both. 동시에 같은 플랫폼을
     받으려 하면 같은 웹툰을 두 실행이 동시에 다운로드할 수 있다(회차 저장/압축이 원자적이지 않음) — 이미 실행 중이거나
     기다리는 실행이 같은 플랫폼을 맡고 있으면 조용히 건너뛴다(에러 아님, "이미 실행 중"으로 로그만 남김). 서로 다른
     플랫폼(예: 네이버 스케줄과 카카오 스케줄이 같은 시각)은 건너뛰지 않고 순서를 기다렸다가 실행한다.
     scheduled: 정기 스케줄이 부른 것(True)이면 "기다무 충전 시각에 맞춰 받기"가 켜져 있을 때 충전 시각 전인 카카오 기다무 작품을 건너뛴다. 수동 실행은 항상 전부 확인한다."""
-    wanted = set(_DOWNLOAD_TARGET_PLATFORMS.get(target, {"naver"}))
+    wanted = set(DOWNLOAD_TARGET_PLATFORMS.get(target, {"naver"}))
     platforms = wanted - _download_claimed_platforms
     if job_status.snapshot()["manual"]["status"] == "running":
         platforms.discard("naver")
@@ -195,9 +210,53 @@ async def run_download_job(target: str = "naver", scheduled: bool = False) -> No
         _download_claimed_platforms.difference_update(platforms)
 
 
+async def run_scheduled_platform(slot: dict, rule_key: str, *, now: int | None = None) -> None:
+    from app import kakao_page_download
+    from app.scheduler.archive_job import archive_job_running
+
+    if download_busy() or kakao_page_download.download_lock.locked() or archive_job_running():
+        return
+    if any(_queued_title_ready(row) for row in repository.list_download_queue(include_failed=False)):
+        start_queued_downloads()
+        return
+    if (slot["state"] == "blocked_auth" and slot["retry_at"] is None
+            and kakao_page_auth.status()["state"] != "healthy"):
+        return
+    platform, scheduled_at = slot["platform"], slot["scheduled_at"]
+    if not slots.claim_slot(platform, scheduled_at, rule_key, int(time.time()) if now is None else now):
+        return
+    _download_claimed_platforms.add(platform)
+    try:
+        async with _download_job_lock:
+            failure = await _run_download_job_impl({platform}, scheduled=True, scheduled_at=scheduled_at)
+        slots.finish_slot(platform, scheduled_at, "error" if failure else "success", reason=failure or "")
+    except DownloadStorageBlocked as exc:
+        retry_at = (int(time.time()) if now is None else now) + _SCHEDULE_RETRY_SECONDS
+        slots.finish_slot(platform, scheduled_at, "blocked_storage", reason=str(exc), retry_at=retry_at)
+    except kakao_page_auth.KakaoAuthPending as exc:
+        retry_at = None
+        if exc.state in ("unknown", "credentials_changed"):
+            delay = 1 if exc.state == "credentials_changed" else _SCHEDULE_RETRY_SECONDS
+            retry_at = (int(time.time()) if now is None else now) + delay
+        slots.finish_slot(platform, scheduled_at, "blocked_auth", reason=str(exc), retry_at=retry_at)
+    except asyncio.CancelledError:
+        # The persisted running row is resumed on the next server start.
+        raise
+    except Exception:
+        log.exception("정기 다운로드 실행 중 오류 (%s)", platform)
+        reason = "정기 다운로드 처리 중 오류가 발생했습니다."
+        if job_status.snapshot()["download"]["status"] == "running":
+            job_status.log_line("download", reason)
+            job_status.finish("download", success=False)
+        slots.finish_slot(platform, scheduled_at, "error", reason=reason)
+    finally:
+        _active_batch_titles.clear()
+        release_title_download(platform)
+
+
 async def _run_download_job_impl(platforms: set[str], scheduled: bool = False, partial: bool = False,
-                                 only_title: str | None = None) -> str | None:
-    """Return a failure reason if a queued title did not finish successfully."""
+                                 only_title: str | None = None, *, scheduled_at: int | None = None) -> str | None:
+    """Return a failure reason for an unsuccessful queued title or scheduled slot."""
     settings = get_settings()
     ready = set()
     blocked = {}
@@ -207,7 +266,11 @@ async def _run_download_job_impl(platforms: set[str], scheduled: bool = False, p
             blocked[platform] = problem
         else:
             ready.add(platform)
+    if scheduled_at is not None and not ready:
+        raise DownloadStorageBlocked(next(iter(blocked.values())))
     job_status.start("download")
+    if scheduled_at is not None:
+        job_status.set_download_slot(scheduled_at, next(iter(platforms)))
     for problem in blocked.values():
         job_status.log_line("download", f"다운로드 보류 · {problem}")
     if not ready:
@@ -234,6 +297,7 @@ async def _run_download_job_impl(platforms: set[str], scheduled: bool = False, p
     else:
         job_status.log_line("download", "다운로드 스캔 시작 — 카카오페이지만")
     had_error = False
+    waitfree_pending = False
 
     adult_tracker = cookie_health.AdultFetchTracker()
     failures: list[dict] = []
@@ -252,6 +316,7 @@ async def _run_download_job_impl(platforms: set[str], scheduled: bool = False, p
                 job_status.log_line("download", f"[{webtoon.title}] 처리 중 오류: {e}")
                 failures.append({"title_name": webtoon.title, "episode_no": None, "subtitle": str(e)})
                 workflow_progress.fail("작품 다운로드 처리 중 오류가 발생했습니다.")
+                job_status.set_download_result("naver", webtoon.title_id, webtoon.title, "failed")
             # 새 회차가 없어서 그냥 넘어가는 웹툰들 사이에도 딜레이를 둔다 — 예전엔 이
             # 경우에만 딜레이가 전혀 없어서, 구독 웹툰이 많으면 순식간에 연속 요청이
             # 나가는 문제가 있었다(실제로 코드 확인 후 발견됨).
@@ -264,12 +329,16 @@ async def _run_download_job_impl(platforms: set[str], scheduled: bool = False, p
 
         try:
             if "kakao" in platforms:
-                await _download_kakao_subscriptions(settings, failures, only=active_kakao_webtoons,
+                outcomes = await _download_kakao_subscriptions(settings, failures, only=active_kakao_webtoons,
                     skip_waiting=scheduled and waitfree_sync.is_enabled())
+                waitfree_pending = any(
+                    getattr(result, "waitfree_pending", None) is not None for _, result in outcomes or ()
+                )
         except kakao_page_auth.KakaoAuthPending as exc:
-            workflow_progress.update(state='retry_wait' if exc.state in ('unknown', 'credentials_changed') else 'blocked_auth', error=str(exc))
-            if only_title is not None:
-                job_status.finish('download', success=False)
+            state = "retry_wait" if exc.state in ("unknown", "credentials_changed") else "blocked_auth"
+            workflow_progress.update(state=state, error=str(exc))
+            if only_title is not None or scheduled_at is not None:
+                job_status.finish("download", success=False, outcome=state if scheduled_at is not None else None)
                 raise
             had_error = True
         except Exception as e:
@@ -292,8 +361,16 @@ async def _run_download_job_impl(platforms: set[str], scheduled: bool = False, p
         log.error("실행 이력 보관기간 정리 중 예외: %s", e)
 
     job_status.log_line("download", "다운로드 스캔 종료")
+    if waitfree_pending and not (had_error or failures):
+        if only_title is not None:
+            job_status.finish("download", success=False, outcome="retry_wait")
+            raise WaitFreeConfirmationPending("기다무 열람권 확인 대기")
+        job_status.finish("download", success=False, outcome="waitfree_pending")
+        return None
     job_status.finish("download", success=not blocked and not had_error and not failures,
                       outcome="partial" if blocked and not (had_error or failures) else None)
+    if scheduled_at is not None and (had_error or failures):
+        return "일부 작품을 받지 못했습니다. 실행 이력을 확인해주세요."
     if only_title is not None and (had_error or failures):
         progress = workflow_progress.title_snapshot(next(iter(platforms)), only_title) or {}
         if progress.get("state") == "error" and progress.get("error"):

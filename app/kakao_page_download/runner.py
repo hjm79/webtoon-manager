@@ -14,6 +14,7 @@ from app import comicinfo, kakao_cover, kakao_records, repository, waitfree_sync
 from app.kakao_authors import split_authors
 from app.kakao_filters import EXCLUDED_MESSAGE, is_excluded_title
 from app.metadata_zip import COVER_MISSING, MetadataBundle
+from app.repository import waitfree_receipts
 
 from app.kakao_page_download.client import (
     KakaoPageClient,
@@ -24,8 +25,10 @@ from app.kakao_page_download.models import (
     ExistingFile,
     IMAGE_CONCURRENCY,
     RunResult,
+    SavedFile,
     SelectedResult,
     TicketInfo,
+    WaitFreeAccess,
     _image_extension,
     episode_zip_name,
     plan_by_folder_rules,
@@ -126,7 +129,7 @@ async def download_episode(client: KakaoPageClient, series_id: int, episode: Epi
     return final_path
 
 
-def _plan_for_run(series_id: int, series_item: dict, episodes: list[Episode], existing: list[ExistingFile]) -> DownloadPlan:
+def _plan_for_run(series_id: int, series_item: dict, episodes: list[Episode], existing: list[ExistingFile], *, recovery_numbers=()) -> DownloadPlan:
     """자동 다운로드의 받을 회차 계획 — 폴더 규칙으로 한 번 정하고, 받은 회차 기록(기록이 없으면 폴더+아카이빙 이력으로 처음 만들고, 폴더를 비웠으면 버린다)이나
     "받지 않은 것으로" 기록한 회차가 있으면 그것을 반영해서 다시 정한다."""
     series_title = series_item.get("title") or ""
@@ -134,8 +137,11 @@ def _plan_for_run(series_id: int, series_item: dict, episodes: list[Episode], ex
     current_files = [file for file in existing if file.series_id in (None, series_id)]
     recorded = kakao_records.sync_before_planning(series_id, current_files, plan)
     pending = repository.get_kakao_pending_numbers(series_id)
-    plan = kakao_records.plan_for_catalog(series_id, episodes, existing, series_title, recorded=recorded)
     allowed = subscription_scope.allowed_kakao_numbers(series_id, episodes, reopen=pending)
+    recovery = set(recovery_numbers)
+    if allowed is not None:
+        recovery &= allowed
+    plan = kakao_records.plan_for_catalog(series_id, episodes, existing, series_title, recorded=recorded, pending=pending | recovery)
     if allowed is not None:
         # Scope admission is independent of the folder marker: an earlier failed selected
         # episode must remain eligible even when a later file already exists.
@@ -143,7 +149,7 @@ def _plan_for_run(series_id: int, series_item: dict, episodes: list[Episode], ex
         initial = subscription_scope.pending_kakao_numbers(choice, episodes)
         if choice["mode"] == "all":
             initial |= allowed
-        fresh = kakao_records.plan_for_catalog(series_id, episodes, existing, series_title, recorded=recorded, pending=pending | initial)
+        fresh = kakao_records.plan_for_catalog(series_id, episodes, existing, series_title, recorded=recorded, pending=pending | initial | recovery)
         plan = fresh
         plan.to_download = [ep for ep in plan.to_download if ep.number in allowed]
         plan.locked = [ep for ep in plan.locked if ep.number in allowed]
@@ -154,50 +160,64 @@ def _plan_for_run(series_id: int, series_item: dict, episodes: list[Episode], ex
 
 
 async def _download_in_number_order(
-    client: KakaoPageClient, series_id: int, series_item: dict, plan: DownloadPlan, folder: Path, max_episodes: int, on_progress=None,
-    should_continue=None,
-) -> tuple[list[int], list[tuple[int, str]], int | None, int | None]:
-    """계획대로 번호순으로 받는다 → (받은 번호, (번호, 부제목), 실패한 회차, 기다무로 연 회차).
-    받을 수 있는 회차는 받고, 가장 앞의 잠긴 회차는 자기 번호 차례에 기다무로 연다(한 장뿐이라 그 뒤 잠긴 회차는 대기).
-    지금 못 여는 잠긴 회차(기다무 충전 중이거나 기다무로 못 여는 회차)는 건너뛰고 뒤의 열린 회차를 받는다 — 뒤에 무료가 있어도 영원히 막히지 않게.
-    받기에 실패하면 번호순을 지키려고 그 회차에서 멈춘다(다음에 이 회차부터 다시 시도)."""
-    downloaded: list[int] = []
-    items: list[tuple[int, str]] = []
-    failed: int | None = None
-    ticket_used: int | None = None
-    waitfree_target = plan.locked[0] if plan.locked and waitfree_supported(series_item) else None
-    if waitfree_target is None or waitfree_target.waitfree_blocked:
-        waitfree_sync.forget(series_id)  # 기다무로 열 잠긴 회차가 없으면 충전 시각을 기다릴 이유가 없다(정기 다운로드가 그대로 확인한다)
-    for episode in sorted([*plan.to_download, *([waitfree_target] if waitfree_target else [])], key=lambda e: e.number):
-        if len(downloaded) >= max_episodes:
+    client: KakaoPageClient, series_id: int, result: RunResult, folder: Path, max_episodes: int, receipts: dict[int, str],
+    on_progress=None, should_continue=None, *, recover_waitfree_only=False, on_published=None,
+) -> None:
+    """Recover existing grants before spending a new one. Download eligible episodes in catalog order."""
+    plan = result.plan
+    retryable = [ep for ep in (*plan.to_download, *plan.locked) if ep.product_id in receipts and not ep.hidden]
+    recover_locked = [ep for ep in retryable if ep in plan.locked]
+    waitfree_target = plan.locked[0] if plan.locked and result.waitfree_supported else None
+    if not recover_waitfree_only and not retryable and (waitfree_target is None or waitfree_target.waitfree_blocked):
+        waitfree_sync.forget(series_id)
+    if retryable or recover_waitfree_only:
+        waitfree_target = None  # The file recovery must not take another ticket in the same pass.
+    locked = recover_locked if waitfree_target is None else [waitfree_target]
+    readable = [ep for ep in plan.to_download if not recover_waitfree_only or ep.product_id in receipts]
+    for episode in sorted([*readable, *locked], key=lambda e: e.number):
+        if len(result.downloaded) >= max_episodes:
             break
         if should_continue is not None and not should_continue():
             break
         workflow_progress.episode(episode.number)
-        if episode is waitfree_target:
-            ticket_used, failed = await _download_first_locked_with_waitfree(client, series_id, episode, folder, downloaded, items, on_progress, should_continue=should_continue)
-            if failed is not None:
+        receipt = episode.product_id in receipts
+        source = "public_free" if episode.is_free else "waitfree" if receipt else "entitled"
+        if episode in locked:
+            access = await _waitfree_access(client, series_id, episode, receipt, should_continue)
+            if access.state != "opened":
+                if access.state == "checking" and result.waitfree_pending is None:
+                    result.waitfree_pending = episode.number
+                if on_progress and access.reason:
+                    on_progress(f"{episode.number}번 회차: {access.reason} — 건너뜀")
+                continue
+            if access.used_now:
+                source = "waitfree"
+                result.ticket_used = episode.number
+                if on_progress:
+                    on_progress(f"{episode.number}번 회차를 기다무로 열었습니다")
+            if should_continue is not None and not should_continue():
                 break
-            if ticket_used is not None:
-                workflow_progress.downloaded()
-            continue
         path = await download_episode(client, series_id, episode, folder)
         if path is None:
-            failed = episode.number
+            result.failed = episode.number
             if on_progress:
-                on_progress(f"{episode.number}번 회차 받기 실패 — 여기서 멈춥니다(다음에 이 회차부터 다시 시도)" + _failure_note(client))
+                retry = ("기다무로 이미 열렸으니 대여 기간 안에 다음 실행에서 다시 받습니다" if source == "waitfree"
+                         else "여기서 멈춥니다(다음에 이 회차부터 다시 시도)")
+                on_progress(f"{episode.number}번 회차 받기 실패 — {retry}" + _failure_note(client))
             break
-        downloaded.append(episode.number)
+        result.downloaded.append(episode.number)
+        result.downloaded_items.append((episode.number, episode.subtitle))
+        on_published(episode, path, source)
+        if receipt or source == "waitfree":
+            waitfree_receipts.complete(series_id, episode.product_id)
         workflow_progress.downloaded()
-        items.append((episode.number, episode.subtitle))
         if on_progress:
             on_progress(f"{episode.number}번 회차 받음 ({path.name})")
-    return downloaded, items, failed, ticket_used
 
 
 async def run_download(
     client: KakaoPageClient, *, series_id: int, title: str | None, download_root: str, max_episodes: int, on_progress=None,
-    use_rental_tickets: bool = False, should_continue=None,
+    use_rental_tickets: bool = False, should_continue=None, recover_waitfree_only: bool = False, on_saved=None,
 ) -> RunResult:
     """폴더 규칙(자동 다운로드용)으로 받을 회차를 정해 번호순으로 최대 max_episodes개 받는다(기다무로 여는 회차도 자기 번호 차례에). 실패하면 그 회차에서 멈춘다.
     폴더 이름은 title(있으면), 없으면 카카오페이지에 등록된 작품 제목을 쓴다."""
@@ -214,6 +234,9 @@ async def run_download(
 
     if not may_continue():
         return RunResult([], [], None, DownloadPlan(mode="new_folder"), stopped_reason=stopped_reason)
+    receipts = waitfree_receipts.for_series(series_id)
+    if recover_waitfree_only and not receipts:
+        return RunResult([], [], None, DownloadPlan(mode="new_folder"), title=title or "")
     listing = await client.list_episodes(series_id)
     if listing is None:
         if hasattr(client, 'raise_if_unavailable'):
@@ -224,70 +247,76 @@ async def run_download(
         return RunResult([], [], None, DownloadPlan(mode="new_folder"), EXCLUDED_MESSAGE)
     folder_title = title or series_item.get("title") or str(series_id)
     folder = series_folder(download_root, folder_title)
+    existing = scan_existing_files(folder)
+    if receipts:
+        completed_products = {file.product_id for file in existing if file.series_id == series_id}
+        completed_products.update(kakao_records.product_receipts(series_id))
+        for product_id in receipts.keys() & completed_products:
+            waitfree_receipts.complete(series_id, product_id)
+        receipts = {product_id: state for product_id, state in receipts.items() if product_id not in completed_products}
     try:
-        plan = _plan_for_run(series_id, series_item, episodes, scan_existing_files(folder))
+        plan = _plan_for_run(series_id, series_item, episodes, existing,
+                             recovery_numbers=(ep.number for ep in episodes if ep.product_id in receipts))
     except subscription_scope.KakaoRangeReviewRequired as exc:
         return RunResult([], [], None, DownloadPlan(mode="new_folder"), error=str(exc), title=folder_title)
-    downloaded, items, failed, ticket_used = await _download_in_number_order(
-        client, series_id, series_item, plan, folder, max_episodes, on_progress, should_continue=may_continue
-    )
-    rental_used: list[int] = []
-    rental_remaining: int | None = None
-    if failed is None and use_rental_tickets and plan.locked and may_continue():
+    eligible = {ep.product_id for ep in (*plan.to_download, *plan.locked) if not ep.hidden}
+    for product_id in receipts.keys() - eligible:
+        waitfree_receipts.set_retry(series_id, product_id, None)
+    result = RunResult([], [], None, plan, title=folder_title, finished=series_item.get("on_issue") == "N",
+                       waitfree_supported=waitfree_supported(series_item), rental_skip_mode=use_rental_tickets)
+
+    def record_saved(episode, path, source):
+        saved = SavedFile(episode.number, episode.product_id, path.name, source)
+        result.saved_files.append(saved)
+        if on_saved is not None:
+            on_saved(folder.name, saved.filename, saved.episode_number, saved.product_id, saved.source)
+
+    await _download_in_number_order(client, series_id, result, folder, max_episodes, receipts, on_progress,
+                                    should_continue=may_continue, recover_waitfree_only=recover_waitfree_only,
+                                    on_published=record_saved)
+    if not recover_waitfree_only and result.failed is None and use_rental_tickets and plan.locked and may_continue():
         # 설정에서 켠 경우: 기다무로 못 여는 잠긴 회차(기다무 대기·"N일 후 무료" 회차는 건너뜀)를 이 작품의 보유 대여권 수까지 번호순으로 열어 받는다.
         # 이미 받은 회차는 plan.locked에 없으므로(폴더/기록에 있으면 제외) 대여가 끝나 다시 잠겨 보이는 회차에 또 쓰는 일은 없다. 기다무로 막 연 회차는 뺀다.
-        candidates = [episode for episode in plan.locked if episode.number != ticket_used]
-        rental_used, rental_remaining, failed = await _download_locked_with_rental(
-            client, series_id, series_item, candidates, folder, downloaded, items, max_episodes, on_progress,
-            should_continue=may_continue,
+        saved_products = {saved.product_id for saved in result.saved_files}
+        candidates = [episode for episode in plan.locked if episode.product_id not in saved_products
+                      and episode.number != result.waitfree_pending and episode.product_id not in receipts]
+        result.rental_used, result.rental_remaining, result.failed = await _download_locked_with_rental(
+            client, series_id, series_item, candidates, folder, result.downloaded, result.downloaded_items, max_episodes,
+            on_progress, should_continue=may_continue,
+            on_published=lambda ep, path: record_saved(ep, path, "rental_ticket"),
         )
-    if downloaded and may_continue():
+    if result.downloaded and may_continue():
         about = await client.fetch_about(series_id)
         if may_continue():
             await write_series_metadata(series_item, series_id, folder, on_progress, about)
-    return RunResult(
-        downloaded, items, failed, plan, title=folder_title, ticket_used=ticket_used, finished=series_item.get("on_issue") == "N",
-        waitfree_supported=waitfree_supported(series_item), rental_used=rental_used, rental_remaining=rental_remaining,
-        rental_skip_mode=use_rental_tickets, stopped_reason=stopped_reason,
-    )
+    result.stopped_reason = stopped_reason
+    return result
 
 
-async def _download_first_locked_with_waitfree(client, series_id, episode, folder, downloaded, items, on_progress, should_continue=None) -> tuple[int | None, int | None]:
-    """(기다무로 연 회차 번호 또는 None, 받기에 실패한 회차 번호 또는 None). 기다무를 못 쓰면 아무것도 안 한다."""
-    if episode.waitfree_blocked:
-        return None, None
+async def _waitfree_access(client, series_id, episode, receipt, should_continue=None) -> WaitFreeAccess:
+    if receipt:
+        return await client.check_waitfree_receipt(series_id, episode.product_id)
+    if episode.waitfree_blocked or episode.hidden:
+        return WaitFreeAccess("unavailable")
     info = await client.ticket_info(series_id)
     if info is None:
         if hasattr(client, 'raise_if_unavailable'):
             client.raise_if_unavailable()
-        return None, None
+        return WaitFreeAccess("unavailable")
     if not info.waitfree_ready:
         waitfree_sync.remember(series_id, info.waitfree_available_at)  # 아직 충전 전 — 서버가 알려 준 다음 충전 시각을 저장해 둔다(그 시각에 맞춰 받기/정기 다운로드 건너뛰기에 쓴다)
-        return None, None
+        return WaitFreeAccess("unavailable")
     if should_continue is not None and not should_continue():
-        return None, None
-    ok, reason = await client.use_waitfree_ticket(episode.product_id)
-    if not ok:
-        if on_progress:
-            on_progress(f"{episode.number}번 회차: {reason} — 여기서 멈춥니다")
-        return None, None
-    waitfree_sync.remember(series_id, getattr(client, "last_waitfree_charged_at", None))  # 방금 썼으니 다음 충전 시각이 새로 생겼다
-    if on_progress:
-        on_progress(f"{episode.number}번 회차를 기다무로 열었습니다")
-    path = await download_episode(client, series_id, episode, folder)
-    if path is None:
-        if on_progress:
-            on_progress(f"{episode.number}번 회차 받기 실패 — 기다무로 이미 열렸으니 대여 기간 안에 다음 실행에서 다시 받습니다" + _failure_note(client))
-        return episode.number, episode.number
-    downloaded.append(episode.number)
-    items.append((episode.number, episode.subtitle))
-    if on_progress:
-        on_progress(f"{episode.number}번 회차 받음 ({path.name})")
-    return episode.number, None
+        return WaitFreeAccess("unavailable")
+    access = await client.use_waitfree_ticket(series_id, episode.product_id, should_continue=should_continue)
+    if access.used_now:
+        waitfree_sync.remember(series_id, getattr(client, "last_waitfree_charged_at", None))
+    return access
 
 
 async def _download_locked_with_rental(
     client, series_id, series_item, locked, folder, downloaded, items, max_episodes, on_progress, should_continue=None,
+    on_published=None,
 ) -> tuple[list[int], int | None, int | None]:
     """(대여권으로 연 회차 번호들, 남은 대여권 수 또는 None, 받기에 실패한 회차 번호 또는 None). 잠긴 회차를 번호순으로 보되, 기다무로 열 수 있는 회차(충전 대기)나
     "N일 후 무료" 회차는 기다리면 열리므로 건너뛰고(대여권을 쓰지 않는다), 기다무로 못 여는 회차에만 쓴다. 대여권을 못 쓰거나 사용이 거절되면 이 작품은 거기서 멈춘다
@@ -325,6 +354,8 @@ async def _download_locked_with_rental(
             return used, remaining, episode.number
         downloaded.append(episode.number)
         items.append((episode.number, episode.subtitle))
+        if on_published is not None:
+            on_published(episode, path)
         if on_progress:
             on_progress(f"{episode.number}번 회차 받음 ({path.name})")
     return used, remaining, None
@@ -346,7 +377,13 @@ class _LockedEpisodeOpener:
 
     async def open(self, row, number: int) -> bool:
         """잠긴 회차를 열 수 있으면 열고 True(받으러 간다), 못 열면 이유와 함께 건너뛴 것으로 기록하고 False."""
-        opened, reason = await self._try_waitfree(row)
+        access = await self._try_waitfree(row)
+        opened, reason = access.state == "opened", access.reason
+        if access.state == "checking":
+            self.result.waitfree_pending.append(number)
+            self.result.skipped_locked.append(number)
+            self._say(f"{number}번 회차: {reason} — 건너뜀")
+            return False
         rental_opened = False
         if not opened and self.use_rental_tickets and rental_eligible(row.episode, self.series_item):
             # 확인을 받은 경우에만: 기다무로 못 여는 회차를 대여권으로 연다(보유 수를 넘으면 나머지는 건너뜀)
@@ -364,28 +401,35 @@ class _LockedEpisodeOpener:
         if rental_opened:
             self.result.rental_used.append(number)
             self._say(f"{number}번 회차를 대여권으로 열었습니다 (남은 대여권 {self.result.rental_remaining}장)")
-        else:
+        elif access.used_now:
             self.result.ticket_used.append(number)
             self._say(f"{number}번 회차를 기다무로 열었습니다")
         return True
 
-    async def _try_waitfree(self, row) -> tuple[bool, str]:
+    async def _try_waitfree(self, row) -> WaitFreeAccess:
         """기다무로 열어 본다 → (열었는가, 못 열었을 때의 이유). 이미 못 연다고 아는 경우(한 장을 썼거나, 기다무가 없거나, 기다무 불가 회차)는 이용권 조회도 하지 않는다."""
+        product_id = row.episode.product_id
+        if waitfree_receipts.get(self.series_id, product_id) is not None:
+            if row.episode.hidden:
+                return WaitFreeAccess("checking", "아직 공개되지 않아 기다무 사용 결과 확인 대기")
+            return await self.client.check_waitfree_receipt(self.series_id, product_id)
         if self.waitfree_spent:
-            return False, "기다무는 한 장이라 하나만 열 수 있습니다"
+            return WaitFreeAccess("unavailable", "기다무는 한 장이라 하나만 열 수 있습니다")
         if not waitfree_supported(self.series_item):
-            return False, "이 작품은 기다무가 없습니다"
-        if row.episode.waitfree_blocked:
-            return False, "기다무로 열 수 없는 회차입니다"
+            return WaitFreeAccess("unavailable", "이 작품은 기다무가 없습니다")
+        if row.episode.waitfree_blocked or row.episode.hidden:
+            return WaitFreeAccess("unavailable", "기다무로 열 수 없는 회차입니다")
         self.ticket = self.ticket or await self.client.ticket_info(self.series_id)
         if self.ticket is None and hasattr(self.client, 'raise_if_unavailable'):
             self.client.raise_if_unavailable()
         self.ticket = self.ticket or TicketInfo()
         if not self.ticket.waitfree_ready:
-            return False, "잠김(대여권 필요)"
-        opened, reason = await self.client.use_waitfree_ticket(row.episode.product_id)
+            return WaitFreeAccess("unavailable", "잠김(대여권 필요)")
+        access = await self.client.use_waitfree_ticket(self.series_id, product_id)
         self.waitfree_spent = True
-        return opened, reason
+        if access.used_now:
+            waitfree_sync.remember(self.series_id, self.client.last_waitfree_charged_at)
+        return access
 
 
 async def _download_selected_episode(client: KakaoPageClient, series_id: int, row, number: int, folder: Path, result: SelectedResult, on_progress=None) -> None:
@@ -400,6 +444,8 @@ async def _download_selected_episode(client: KakaoPageClient, series_id: int, ro
         return
     result.downloaded.append(number)
     result.downloaded_items.append((number, row.episode.subtitle))
+    if waitfree_receipts.get(*identity) is not None:
+        waitfree_receipts.complete(*identity)
     if replaced:
         result.replaced.append(number)
     if on_progress:

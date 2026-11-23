@@ -62,7 +62,8 @@ async def main():
         await c.post("/api/settings", json=payload([{**entries[0], "mode": "off"}, entries[1]]))                  # 꺼진 스케줄은 등록 안 됨
         sch.reschedule_all(s)
         jobs = {j.id: j for j in s.get_jobs() if j.id.startswith("download_job")}
-        assert list(jobs) == ["download_job:1"] and jobs["download_job:1"].kwargs == {"target": "kakao", "scheduled": True}       # 지우고 다시 등록(옛 항목은 남지 않음). 정기 스케줄이 부르는 것은 scheduled=True — 기다무 충전 시각 옵션이 켜졌을 때만 정기 다운로드가 충전 전 작품을 건너뛰게 하는 표시(수동 실행은 아님)
+        assert list(jobs) == ["download_job:1"] and jobs["download_job:1"].kwargs == {"target": "kakao"}
+        assert jobs["download_job:1"].func is sch.schedule.run_scheduled_downloads
         await c.post("/api/settings", json=payload([]))
         sch.reschedule_all(s); assert not [j for j in s.get_jobs() if j.id.startswith("download_job")]
         print("3) 스케줄러 등록 OK (스케줄마다 대상 전달, 꺼진 것/지운 것은 등록 안 됨, 재등록 시 정리)")

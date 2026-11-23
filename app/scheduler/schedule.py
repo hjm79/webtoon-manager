@@ -11,7 +11,7 @@ from apscheduler.triggers.interval import IntervalTrigger
 from app import kakao_catalog, schedule_config, waitfree_sync
 from app.schedule_config import JobSchedule
 
-from app.scheduler.waitfree_job import run_waitfree_due_job
+from app.scheduler.waitfree_job import run_waitfree_due_job, run_waitfree_recovery_job
 from app.scheduler.archive_job import (
     run_archive_job,
 )
@@ -26,6 +26,7 @@ from app.scheduler.discovery_job import (
 from app.scheduler.download_job import (
     run_download_job,
 )
+from app.scheduler.scheduled_downloads import apply_rules, run_scheduled_downloads
 from app.scheduler.report_tick import run_report_tick
 from app.kakao_session_refresh import run_auto_refresh_job
 
@@ -57,13 +58,18 @@ def _build_trigger(schedule: JobSchedule):
 
 def _apply_download_schedules(scheduler: AsyncIOScheduler) -> None:
     """다운로드 잡은 스케줄이 여러 개(각각 대상이 다름)라서, 등록된 것을 전부 지우고 저장된 목록대로 다시 등록한다."""
+    entries = schedule_config.get_download_schedules(DEFAULT_SCHEDULES["download_job"])
+    apply_rules(entries)
     for job in scheduler.get_jobs():
         if job.id == "download_job" or job.id.startswith("download_job:"):
             scheduler.remove_job(job.id)
-    for index, entry in enumerate(schedule_config.get_download_schedules(DEFAULT_SCHEDULES["download_job"])):
+    for index, entry in enumerate(entries):
         trigger = _build_trigger(entry)
         if trigger is not None:
-            scheduler.add_job(run_download_job, trigger=trigger, id=f"download_job:{index}", kwargs={"target": entry.target, "scheduled": True})
+            if entry.mode == "cron":
+                scheduler.add_job(run_scheduled_downloads, trigger=trigger, id=f"download_job:{index}", kwargs={"target": entry.target})
+            else:
+                scheduler.add_job(run_download_job, trigger=trigger, id=f"download_job:{index}", kwargs={"target": entry.target, "scheduled": True})
 
 
 def _apply_job_schedule(scheduler: AsyncIOScheduler, job_id: str) -> None:
@@ -94,12 +100,16 @@ def create_scheduler() -> AsyncIOScheduler:
     # 설정 화면에서 "07:00"이라고 넣으면 사용자는 한국시간 07:00을 기대하지만
     # 실제로는 UTC 07:00(한국시간 오후 4시)에 실행되고 있었다 — 실제로 확인된 버그.
     # 지연 허용 시간: 기본값(1초)이면 앱이 다른 일로 1초만 바빠도 그 회차를 실행하지 않고 버린다 — 실제로 06:50 다운로드가
-    # "was missed by 0:00:01.17"로 건너뛰어졌다. 10분 안으로 늦은 건 그대로 실행하고(앱이 잠깐 내려갔다 올라온 경우 포함),
+    # "was missed by 0:00:01.17"로 건너뛰어졌다. 스케줄러가 살아 있는 중 10분 안으로 늦은 건 그대로 실행하고,
     # 여러 번 밀린 실행은 한 번으로 합친다(coalesce).
     scheduler = AsyncIOScheduler(timezone="Asia/Seoul", job_defaults={"misfire_grace_time": MISFIRE_GRACE_SECONDS, "coalesce": True})
     for job_id in DEFAULT_SCHEDULES:
         _apply_job_schedule(scheduler, job_id)
     apply_waitfree_job(scheduler)
+    scheduler.add_job(run_scheduled_downloads, trigger=IntervalTrigger(minutes=1),
+                      id="scheduled_download_recovery", max_instances=1, next_run_time=datetime.now(timezone.utc))
+    scheduler.add_job(run_waitfree_recovery_job, trigger=IntervalTrigger(minutes=1),
+                      id="waitfree_recovery", max_instances=1)
     # 다운로드 리포트 발송 확인(1분마다, 저장된 상태만 봄) — 다운로드 후 모으기/발송하지 않는 시간/뷰어 스캔을 처리한다(report_tick.run_report_tick)
     scheduler.add_job(run_report_tick, trigger=IntervalTrigger(minutes=1), id="report_tick", max_instances=1)
     scheduler.add_job(run_auto_refresh_job, trigger=IntervalTrigger(minutes=1),

@@ -160,6 +160,8 @@ async def _download_pending_batches(
                 workflow_progress.downloaded()
                 pending_scan_at = datetime.now(timezone.utc)
                 repository.add_episode_history(title_id, info.title_name, episode.episode_no, episode.subtitle, "success")
+                job_status.record_download_file("naver", title_id, info.title_name, episode.episode_no, "public_free",
+                                                series_ref=plan.webtoon_dir.name, filename=created[0])
                 job_status.log_line("download", f"[{info.title_name}] {episode.episode_no}화 완료 (ZIP 저장)")
                 await asyncio.sleep(settings.delay_seconds)
 
@@ -186,6 +188,8 @@ async def _download_new_episodes_for_one(
 ) -> None:
     webtoon = repository.get(title_id)
     workflow_progress.begin("naver", title_id, webtoon.title if webtoon is not None else str(title_id), 0)
+    title = webtoon.title if webtoon is not None else str(title_id)
+    job_status.set_download_result("naver", title_id, title, "deferred")
     if not _subscription_active(title_id, webtoon.title if webtoon is not None else str(title_id)):
         return
     await download_cooldown.resume("naver", title_id)
@@ -194,11 +198,16 @@ async def _download_new_episodes_for_one(
     webtoon = repository.get(title_id)
     plan = await _plan_naver_download(session, settings, webtoon, adult_tracker)
     if plan is None:
+        job_status.set_download_result("naver", title_id, title, "failed")
         workflow_progress.fail("작품 정보·회차 목록·인증을 확인해주세요.")
         failures.append({"title_name": webtoon.title, "episode_no": None, "subtitle": "작품 정보·회차 목록·인증 확인 필요"})
         return
     if not plan.pending:
         if _subscription_active(title_id, webtoon.title):
             workflow_progress.finish()
+            job_status.set_download_result("naver", title_id, title, "up_to_date")
         return
     await _download_pending_batches(session, settings, title_id, plan, failures)
+    state = (workflow_progress.title_snapshot("naver", title_id) or {}).get("state")
+    outcome = {"success": "saved", "error": "failed"}.get(state, "deferred")
+    job_status.set_download_result("naver", title_id, title, outcome)

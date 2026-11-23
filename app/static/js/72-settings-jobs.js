@@ -213,7 +213,42 @@ async function loadJobHistoryPage() {
 }
 
 const JOB_NAME_LABEL = { discovery: "신작 스캔", download: "다운로드", manual: "수동 다운로드", registry: "작가/태그 재동기화", subscription: "구독/작가 등록", metadata_sync: "메타 동기화", report: "다운로드 리포트", quick_scan: "빠른 상태 스캔" };
-const JOB_OUTCOME_LABEL = { idle: "대기", running: "실행 중", success: "완료", error: "실패", partial: "일부 미처리", cancelled: "중단" };
+const JOB_OUTCOME_LABEL = {
+  idle: "대기", running: "실행 중", success: "완료", error: "실패", partial: "일부 미처리", cancelled: "중단",
+  queued: "실행 대기", blocked_auth: "인증 대기", blocked_storage: "저장소 대기", retry_wait: "재확인 대기", expired: "복구 기한 만료",
+  waitfree_pending: "기다무 확인 대기",
+};
+const DOWNLOAD_PLATFORM_LABEL = { naver: "네이버", kakao: "카카오페이지" };
+const DOWNLOAD_TITLE_OUTCOME_LABEL = {
+  saved: "파일 저장", up_to_date: "새 회차 없음", deferred: "구독 해제로 중단", failed: "다운로드 실패",
+  waitfree_waiting: "충전·무료 전환 대기", waitfree_checking: "기다무 열람권 확인 대기",
+  ticket_required: "대여권 필요", blocked_auth: "인증 대기", retry_wait: "재확인 대기",
+};
+const DOWNLOAD_SOURCE_LABEL = {
+  public_free: "공개 무료로 받음", entitled: "기존 열람권으로 받음",
+  waitfree: "기다무로 받음", rental_ticket: "대여권으로 받음",
+};
+
+function renderDownloadTitleResults(titles) {
+  return (titles || []).map((title) => {
+    const totals = {};
+    let indexed = 0;
+    for (const episode of title.episodes) {
+      totals[episode.source] = (totals[episode.source] || 0) + 1;
+      if (episode.indexed) indexed++;
+    }
+    const parts = [DOWNLOAD_TITLE_OUTCOME_LABEL[title.outcome] || title.outcome];
+    for (const [source, count] of Object.entries(totals)) {
+      parts.push(`${DOWNLOAD_SOURCE_LABEL[source] || source} ${count}회차`);
+    }
+    if (title.episodes.length) {
+      if (indexed === title.episodes.length) parts.push("서재 반영 완료");
+      else if (indexed) parts.push(`서재 반영 ${indexed}/${title.episodes.length}회차`);
+      else parts.push("서재 반영 확인 대기");
+    }
+    return `<div class="log-line"><strong>${escapeHtml(title.title)}</strong> · ${escapeHtml(parts.join(" · "))}</div>`;
+  }).join("");
+}
 
 async function loadJobHistory() {
   const container = document.getElementById("job-history-list");
@@ -229,21 +264,29 @@ async function loadJobHistory() {
       const wrap = document.createElement("div");
       wrap.className = "job-history-entry";
 
-      const startedLabel = entry.started_at ? formatKoreanTime(entry.started_at) : "";
+      const slot = entry.download_details?.slot;
+      const startedLabel = slot
+        ? `${formatKoreanTime(new Date(slot.scheduled_at * 1000).toISOString())} 예약`
+        : entry.started_at ? formatKoreanTime(entry.started_at) : "";
+      const name = slot
+        ? `정기 다운로드 · ${DOWNLOAD_PLATFORM_LABEL[slot.platform] || slot.platform}`
+        : JOB_NAME_LABEL[entry.job_name] || entry.job_name;
       const summary = document.createElement("div");
       summary.className = "job-history-summary";
       summary.innerHTML = `
-        <span class="job-history-name">${escapeHtml(JOB_NAME_LABEL[entry.job_name] || entry.job_name)}</span>
+        <span class="job-history-name">${escapeHtml(name)}</span>
         <span class="job-history-time">${escapeHtml(startedLabel || "")}</span>
         <span class="badge job-${escapeHtml(entry.status)}">${escapeHtml(JOB_OUTCOME_LABEL[entry.status] || entry.status)}</span>
       `;
-      const deleteBtn = makeButton("삭제", async (ev) => {
-        ev.stopPropagation();
-        await apiCall(`/api/jobs/history/${entry.id}`, { method: "DELETE" });
-        loadJobHistory();
-      });
-      deleteBtn.className = "job-history-delete-btn";
-      summary.appendChild(deleteBtn);
+      if (entry.id != null) {
+        const deleteBtn = makeButton("삭제", async (ev) => {
+          ev.stopPropagation();
+          await apiCall(`/api/jobs/history/${entry.id}`, { method: "DELETE" });
+          loadJobHistory();
+        });
+        deleteBtn.className = "job-history-delete-btn";
+        summary.appendChild(deleteBtn);
+      }
 
       const logEl = document.createElement("div");
       logEl.className = "job-log";
@@ -251,7 +294,14 @@ async function loadJobHistory() {
       summary.addEventListener("click", () => {
         wrap.classList.toggle("expanded");
         if (wrap.classList.contains("expanded") && !logEl.dataset.rendered) {
-          logEl.innerHTML = entry.log
+          const titles = renderDownloadTitleResults(entry.download_details?.titles);
+          const timing = slot ? `<div class="log-line">${escapeHtml(startedLabel)}${entry.finished_at
+            ? ` · 실제 시작 ${escapeHtml(formatKoreanTime(entry.started_at))}`
+            : ""}</div>` : "";
+          const retry = slot?.retry_at
+            ? `<div class="log-line">다음 확인 ${escapeHtml(formatKoreanTime(new Date(slot.retry_at * 1000).toISOString()))}</div>`
+            : "";
+          logEl.innerHTML = timing + retry + titles + entry.log
             .map((line) => {
               const sep = line.indexOf(" — ");
               const ts = sep >= 0 ? line.slice(0, sep) : "";
