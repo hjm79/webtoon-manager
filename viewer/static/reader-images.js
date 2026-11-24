@@ -200,6 +200,25 @@
       viewportObserver.observe(img);
     }
 
+    // Drop a page that left the document so long reading sessions do not keep every image.
+    function forget(img) {
+      const record = records.get(img);
+      if (!record) return;
+      records.delete(img);
+      queue.delete(record);
+      nearObserver.unobserve(img);
+      viewportObserver.unobserve(img);
+      if (record.timer !== null) cancel(record.timer);
+      if (record.deadline !== null) cancel(record.deadline);
+      img.onload = img.onerror = null;
+      if (record.state === "loading") release(record);
+      record.state = "failed";
+      record.resolve?.(false);
+      record.resolve = null;
+      img.removeAttribute?.("src");
+      drain();
+    }
+
     function destroy() {
       disposed = true;
       nearObserver.disconnect();
@@ -215,7 +234,7 @@
       }
       records.clear();
     }
-    return { register, ensure, retry, destroy };
+    return { register, ensure, retry, forget, destroy };
   }
   return { createLoader, validSize };
 });

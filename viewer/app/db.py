@@ -93,6 +93,16 @@ def init_schema() -> None:
         )
         conn.execute(
             """
+            CREATE TABLE IF NOT EXISTS read_state_epochs (
+                actor_key TEXT NOT NULL,
+                series_id TEXT NOT NULL,
+                epoch INTEGER NOT NULL,
+                PRIMARY KEY (actor_key, series_id)
+            )
+            """
+        )
+        conn.execute(
+            """
             CREATE TABLE IF NOT EXISTS reading_coverage (
                 actor_key TEXT NOT NULL,
                 series_id TEXT NOT NULL,
@@ -181,6 +191,19 @@ def register_progress_intent(actor_key: str, series_id: str, client_session_id: 
     return generation
 
 
+def _read_state_epoch(conn, actor_key: str, series_id: str) -> int:
+    row = conn.execute(
+        "SELECT epoch FROM read_state_epochs WHERE actor_key = ? AND series_id = ?", (actor_key, series_id)
+    ).fetchone()
+    return row[0] if row else 0
+
+
+def get_read_state_epoch(actor_key: str, series_id: str) -> int:
+    """Readers opened before a manual read-state change hold an older epoch and must not write it back."""
+    with db_connection() as conn:
+        return _read_state_epoch(conn, actor_key, series_id)
+
+
 def get_reading_coverage(actor_key: str, series_id: str, chapter_id: str, zip_generation: str) -> dict | None:
     with db_connection() as conn:
         row = conn.execute(
@@ -195,7 +218,9 @@ def commit_progress_intent(actor_key: str, series_id: str, generation: int, *, p
                            chapter_id: str, chapter_index: int, page_index: int, page_offset: float,
                            read_chapter_ids: list[str], allow_reading_session: bool = False,
                            explicit_read_state: bool = False,
-                           reading_coverage: tuple[tuple[str, str, int, float], ...] = ()) -> bool:
+                           reading_coverage: tuple[tuple[str, str, int, float], ...] = (),
+                           read_state_epoch: int | None = None) -> str | None:
+    """Return None when saved, otherwise the reason the write was rejected."""
     offset = normalize_page_offset(page_offset) if page_index < PAGE_FINISHED_SENTINEL else 0.0
     with db_connection() as conn:
         conn.execute("BEGIN IMMEDIATE")
@@ -204,7 +229,9 @@ def commit_progress_intent(actor_key: str, series_id: str, generation: int, *, p
             (actor_key, series_id),
         ).fetchone()[0]
         if generation != latest:
-            return False
+            return "stale_progress"
+        if read_state_epoch is not None and read_state_epoch != _read_state_epoch(conn, actor_key, series_id):
+            return "read_state_changed"
         _write_progress(conn, profile_id, series_id, chapter_id, chapter_index, page_index, offset,
                         explicit_read_state=explicit_read_state)
         conn.executemany(
@@ -231,7 +258,7 @@ def commit_progress_intent(actor_key: str, series_id: str, generation: int, *, p
                     (profile_id, series_id, chapter_id),
                 )
         conn.commit()
-    return True
+    return None
 
 
 def _write_progress(conn, profile_id: str | None, series_id: str, chapter_id: str,
@@ -319,6 +346,11 @@ def commit_read_state_intent(actor_key: str, series_id: str, generation: int, *,
                 conn.execute(f"DELETE FROM {progress_table} WHERE {where}", params)
             else:
                 _write_progress(conn, profile_id, series_id, *position)
+        conn.execute(
+            "INSERT INTO read_state_epochs VALUES (?, ?, 1) ON CONFLICT(actor_key, series_id) "
+            "DO UPDATE SET epoch = read_state_epochs.epoch + 1",
+            (actor_key, series_id),
+        )
         conn.commit()
     return result
 

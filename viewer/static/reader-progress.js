@@ -37,7 +37,8 @@
         try {
           const response = await send(body, { keepalive });
           const result = response.ok && response.json ? await response.json() : {};
-          return { ok: response.ok, saved: result.saved !== false, body, latest: body.client_sequence === sequence };
+          return { ok: response.ok, saved: result.saved !== false, reason: result.reason, body,
+            latest: body.client_sequence === sequence };
         } catch (_) {
           return { ok: false, saved: false, body, latest: body.client_sequence === sequence };
         }

@@ -24,7 +24,7 @@ function reader(fetcher, images = [{ dataset: { chapter: "chapter-7", page: "4" 
     completedChapterPosition: null, completedChapters: new Set(), persistedCompletedChapters: new Set(),
     readingEvidence: createReadingEvidence(),
     progressRevision: 1, savedProgressRevision: 0,
-    closingProgressSaved: false,
+    closingProgressSaved: false, readStateReset: false, readStateEpoch: null,
     currentPageIndex: 4,
     seriesId: "series-1",
     saveTimer: null,
@@ -150,4 +150,42 @@ test("stale 200 acknowledgement preserves a newer save error and never closes or
   await ctx.context.leaveReaderForList();
   assert.equal(ctx.banner.hidden, false);
   assert.equal(ctx.messages.length, 0);
+});
+
+function resetRejection(ctx, search) {
+  const timers = [];
+  const replaced = [];
+  Object.assign(ctx.context, {
+    readStateEpoch: 3,
+    pauseReaderScrolling() {},
+    setTimeout: (callback) => timers.push(callback),
+    location: { pathname: "/viewer/reader.html", search, replace: (url) => replaced.push(url) },
+    URLSearchParams,
+  });
+  return { timers, replaced };
+}
+const resetResponse = async () => ({ ok: true, json: async () => ({ ok: true, saved: false, reason: "read_state_changed" }) });
+
+test("a tab opened before a read reset reopens at the reset position instead of writing its old cursor", async () => {
+  const ctx = reader(resetResponse);
+  const reset = resetRejection(ctx, "?series=series-1&chapter=chapter-7&page=4&page_offset=0.5&read_state=3&embed=1&parent_origin=x");
+  assert.equal(await ctx.context.saveProgressNow(), true);
+  assert.equal(JSON.parse(ctx.requests[0].options.body).read_state_epoch, 3);
+  assert.equal(ctx.banner.hidden, true);
+  assert.deepEqual(ctx.messages, []);
+  ctx.context.progressRevision++;
+  assert.equal(await ctx.context.saveProgressNow({ keepalive: true, urgent: true }), true);
+  assert.equal(ctx.requests.length, 1);
+  reset.timers.forEach((callback) => callback());
+  assert.deepEqual(reset.replaced, ["/viewer/reader.html?series=series-1&embed=1&parent_origin=x"]);
+});
+
+test("closing a tab whose read state was reset elsewhere neither revives nor reloads it", async () => {
+  const ctx = reader(resetResponse);
+  const reset = resetRejection(ctx, "?series=series-1&chapter=chapter-7&page=4&read_state=3");
+  await ctx.context.leaveReaderForList();
+  reset.timers.forEach((callback) => callback());
+  assert.deepEqual(ctx.messages.map((m) => m.type), ["close"]);
+  assert.deepEqual(reset.replaced, []);
+  assert.equal(ctx.requests.length, 1);
 });

@@ -12,7 +12,7 @@ function reader({ chapters, saveProgress, shownPageZero = null } = {}) {
   const events = [];
   const context = {
     chapterJumpSequence: 0, currentChapterId: "old", pendingJumpChapterId: null, currentPageIndex: 4, currentPageOffset: 0.25,
-    readingFromChapterId: "old", completedChapterPosition: null, closingProgressSaved: false,
+    readingFromChapterId: "old", completedChapterPosition: null, closingProgressSaved: false, readStateReset: false, readStateEpoch: null,
     progressRevision: 0, readingInputUntil: 0, hasReadingInput: false,
     seriesData: { title: "Series" }, loadedChapters: chapters || [], isLoadingNext: false,
     chapterTitleEl: { textContent: "" },

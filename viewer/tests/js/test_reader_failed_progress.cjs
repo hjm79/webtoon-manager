@@ -24,7 +24,7 @@ function reader(images, page = 0) {
     currentChapterId: "last", pendingJumpChapterId: null, readingFromChapterId: images[0]?.dataset.chapter ?? "last", completedChapterPosition: null,
     readingEvidence: createReadingEvidence(), completedChapters: new Set(), persistedCompletedChapters: new Set(),
     progressRevision: 1, savedProgressRevision: 0, hasReadingInput: true, readingInputUntil: 0,
-    closingProgressSaved: false, currentPageIndex: page, currentPageOffset: 0,
+    closingProgressSaved: false, readStateReset: false, readStateEpoch: null, currentPageIndex: page, currentPageOffset: 0,
     endOfDocumentCheckQueued: false, saveTimer: null,
     requestAnimationFrame: (callback) => callback(), clearTimeout() {},
     window: { scrollY: 0, innerHeight: 800 },

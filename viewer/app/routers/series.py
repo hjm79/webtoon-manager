@@ -282,6 +282,7 @@ class ProgressIn(BaseModel):
     completed: bool | None = Field(default=None, strict=True)
     client_session_id: str | None = Field(default=None, min_length=16, max_length=128, pattern=r"^[A-Za-z0-9_-]+$", strict=True)
     client_sequence: int | None = Field(default=None, ge=1, le=9_007_199_254_740_991, strict=True)
+    read_state_epoch: int | None = Field(default=None, ge=0, le=9_007_199_254_740_991, strict=True)
 
     @model_validator(mode="after")
     def sequence_requires_session(self):
@@ -378,7 +379,7 @@ async def save_progress(series_id: str, body: ProgressIn, request: Request):
 
     if scoped and profile is None:
         services.migrate_legacy_progress_if_needed(series_id, chapters, db.get_progress(series_id))
-    saved = db.commit_progress_intent(
+    rejected = db.commit_progress_intent(
         actor_key, series_id, generation, profile_id=profile["id"] if profile else None,
         chapter_id=body.chapter_id, chapter_index=idx,
         page_index=db.PAGE_FINISHED_SENTINEL if completed else body.page_index, page_offset=body.page_offset,
@@ -386,8 +387,9 @@ async def save_progress(series_id: str, body: ProgressIn, request: Request):
         allow_reading_session=allow_reading_session,
         explicit_read_state=scoped,
         reading_coverage=tuple(coverage_rows),
+        read_state_epoch=body.read_state_epoch,
     )
-    return {"ok": True, "saved": saved, **({"reason": "stale_progress"} if not saved else {})}
+    return {"ok": True, "saved": rejected is None, **({"reason": rejected} if rejected else {})}
 
 
 class ReadStateIn(BaseModel):
@@ -469,6 +471,7 @@ def list_chapters(series_id: str, request: Request):
         "platform": series["platform"],
         "title": series["title"],
         "chapters": chapters_out,
+        "read_state_epoch": db.get_read_state_epoch(access_control.progress_actor_key(profile), series_id),
     }
 
 

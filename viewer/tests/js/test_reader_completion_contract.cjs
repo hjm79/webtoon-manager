@@ -25,7 +25,7 @@ function reader(images, { docHeight = 1000, scrollY = 200, readingFromChapterId 
   let urlWrites = 0;
   const location = { pathname: "/reader", search: "?series=series&chapter=last&page=4&page_offset=0.6&embed=1" };
   const context = { seriesId: "series", seriesData: { title: "Test", chapters: [{ id: "first" }, { id: "last" }] },
-    currentChapterId: "last", pendingJumpChapterId: null, readingFromChapterId, completedChapterPosition: null, closingProgressSaved: false,
+    currentChapterId: "last", pendingJumpChapterId: null, readingFromChapterId, completedChapterPosition: null, closingProgressSaved: false, readStateReset: false, readStateEpoch: null,
     readingEvidence: createReadingEvidence(), completedChapters: new Set(), persistedCompletedChapters: new Set(),
     progressRevision: 1, savedProgressRevision: 0, hasReadingInput: true, readingInputUntil: 0,
     currentPageIndex: 0, currentPageOffset: 0, saveTimer: null,
@@ -45,7 +45,7 @@ function reader(images, { docHeight = 1000, scrollY = 200, readingFromChapterId 
       return { id, firstImg: chapterImages[0], lastImg, pageCount: Number(lastImg?.dataset.page) + 1 };
     }),
     visiblePages: new Map(images.map((img, index) => [index, img])),
-    cancelPendingAnchor() {}, closeSidebar() {}, pauseReaderScrolling() {}, setChromeHidden() {},
+    cancelPendingAnchor() {}, closeSidebar() {}, pauseReaderScrolling() {}, setChromeHidden() {}, releasePassedChapters() {},
     positionAtImage: async (img, offset) => {
       moves.push({ img, offset });
       for (const page of images) {
@@ -224,4 +224,23 @@ test("a denied address update cannot prevent saving the exact scroll position", 
   assert.equal(f.timers.length, 1);
   assert.equal(await f.context.saveProgressNow(), true);
   assert.equal(f.bodies[0].page_offset, 0.6);
+});
+
+test("continuous reading completes the next chapter whose first page appeared while the previous one was current", () => {
+  let scrollY = 0;
+  const stacked = (chapter, page, documentTop) => {
+    const img = image(page, 0, 450);
+    img.dataset.chapter = chapter;
+    img.getBoundingClientRect = () => ({ top: documentTop - scrollY, bottom: documentTop - scrollY + 450, height: 450 });
+    return img;
+  };
+  const images = [stacked("first", 0, 0), stacked("first", 1, 450), stacked("last", 0, 900), stacked("last", 1, 1350)];
+  const f = reader(images, { docHeight: 1800, scrollY: 0, readingFromChapterId: "first" });
+  f.context.currentChapterId = "first";
+  for (const y of [0, 300, 700, 950, 1000]) {
+    scrollY = y;
+    f.context.updateCurrentFromVisible();
+  }
+  assert.equal(f.context.currentChapterId, "last");
+  assert.deepEqual([...f.context.completedChapters], ["first", "last"]);
 });

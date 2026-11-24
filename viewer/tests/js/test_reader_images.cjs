@@ -269,3 +269,19 @@ test("invalid dimensions cannot create a negative or nonfinite page layout", () 
   for (const size of [null, {}, { width: -1, height: 10 }, { width: 720, height: Infinity }, { width: NaN, height: 10 }]) assert.equal(Boolean(validSize(size)), false);
   assert.equal(validSize({ width: 720, height: 1600 }), true);
 });
+
+test("forgetting a released page frees its loading slot and ignores its late response", () => {
+  const f = fixture({ concurrency: 1 });
+  const first = f.image(0); const second = f.image(1, 1700);
+  f.enterViewport(first, second);
+  assert.equal(first.requests.length, 1);
+  assert.equal(second.requests.length, 0);
+  f.loader.forget(first);
+  assert.ok(first.removed.includes("src"));
+  assert.equal(second.requests.length, 1);
+  first.succeed();
+  assert.deepEqual(f.loaded, []);
+  second.succeed();
+  assert.deepEqual(f.loaded, [second]);
+  f.loader.forget(first);
+});

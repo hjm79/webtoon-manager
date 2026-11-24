@@ -95,8 +95,8 @@
 
 <script src="embed.js"></script>
 <script src="reader-position.js?v=2"></script>
-<script src="reader-images.js?v=2"></script>
-<script src="reader-progress.js?v=3"></script>
+<script src="reader-images.js?v=3"></script>
+<script src="reader-progress.js?v=4"></script>
 <script>
 // index.html과 동일한 방식 - 공유 프로필 링크("/p/<토큰>/...")로 접속했는지 감지해서,
 // 이 화면에서 나가는 모든 /api/* 요청에 자동으로 그 토큰 경로를 붙인다.
@@ -114,6 +114,8 @@ const seriesId = params.get("series");
 let initialChapterId = params.get("chapter");
 let initialPage = parseInt(params.get("page") || "0", 10) || 0;
 let initialOffset = WebtoonReaderPosition.pageOffset(Number(params.get("page_offset") || 0));
+// The epoch of the manual read state this URL position was recorded under.
+const urlReadStateEpoch = params.get("read_state");
 const embedRequested = params.get("embed") === "1";
 let embedBridge = null;
 
@@ -168,6 +170,9 @@ let savedProgressRevision = 0;
 let hasReadingInput = false;
 let readingInputUntil = 0;
 let closingProgressSaved = false;
+// A manual read-state change (e.g. 전체 읽지 않음) made after this reader loaded.
+let readStateEpoch = null;
+let readStateReset = false;
 let currentPageIndex = 0;
 let currentPageOffset = 0;
 let isLoadingNext = false;
@@ -927,24 +932,31 @@ function completedDocumentPosition() {
 
 function recordVisibleReading({ seed = false } = {}) {
   if ((!hasReadingInput && !seed) || document.hidden || pagesEl.classList.contains("positioning")) return;
-  const chapter = loadedChapters.find((item) => item.id === currentChapterId);
-  if (!chapter || completedChapters.has(chapter.id)) return;
-  const previous = seriesData.chapters[chapterIndexById(chapter.id) - 1];
-  const allowRecapSkip = previous && (previous.has_read || previous.read || completedChapters.has(previous.id));
-  let fullyCovered = false;
+  const current = loadedChapters.find((item) => item.id === currentChapterId);
+  if (!current) return;
   // The first wheel can arrive before IntersectionObserver reports the initial viewport.
-  const candidates = new Set([chapter.firstImg, ...visiblePages.values()]);
-  for (const img of candidates) {
-    if (!img || img.isConnected === false || img.dataset.chapter !== chapter.id) continue;
-    fullyCovered = readingEvidence.observe(img, img.getBoundingClientRect(), window.innerHeight, chapter.pageCount,
-      allowRecapSkip ? chapter.skippedPages : 0);
-    if (fullyCovered) break;
+  const candidates = new Set([current.firstImg, ...visiblePages.values()]);
+  // The next chapter's first page scrolls into view while the previous chapter is still current,
+  // so every mounted chapter is observed in document order; coverage still has to be contiguous.
+  for (const chapter of loadedChapters) {
+    if (completedChapters.has(chapter.id)) continue;
+    const previous = seriesData.chapters[chapterIndexById(chapter.id) - 1];
+    const allowRecapSkip = previous && (previous.has_read || previous.read || completedChapters.has(previous.id));
+    let fullyCovered = false;
+    let observed = false;
+    for (const img of candidates) {
+      if (!img || img.isConnected === false || img.dataset.chapter !== chapter.id) continue;
+      observed = true;
+      fullyCovered = readingEvidence.observe(img, img.getBoundingClientRect(), window.innerHeight, chapter.pageCount,
+        allowRecapSkip ? chapter.skippedPages : 0);
+      if (fullyCovered) break;
+    }
+    if (!observed || !hasReadingInput) continue;
+    const coverageChanged = readingEvidence.stage(chapter.id);
+    if (fullyCovered) completedChapters.add(chapter.id);
+    if (fullyCovered || coverageChanged) progressRevision++;
+    if (coverageChanged) scheduleSaveProgress();
   }
-  if (!hasReadingInput) return;
-  const coverageChanged = readingEvidence.stage(chapter.id);
-  if (fullyCovered) completedChapters.add(chapter.id);
-  if (fullyCovered || coverageChanged) progressRevision++;
-  if (coverageChanged) scheduleSaveProgress();
 }
 
 function noteReadingInput() {
@@ -961,6 +973,7 @@ function onPositionChange(chapterChanged, pageChanged) {
     highlightSidebar();
   }
   if (pageChanged) updateReaderPosition();
+  if (chapterChanged) releasePassedChapters();
   scheduleSaveProgress();
   updateUrlState(currentChapterId, currentPageIndex, currentPageOffset);
 }
@@ -987,9 +1000,25 @@ function activeProgressScope(chapterId) {
   return chapterIndexById(readingFromChapterId) <= chapterIndexById(chapterId) ? readingFromChapterId : chapterId;
 }
 
+// The reset is authoritative: reopen at the position the server now reports instead of
+// writing this tab's older reading back.
+function reloadAfterReadStateChange() {
+  if (readStateReset) return;
+  readStateReset = true;
+  progressWriter.cancelScheduled();
+  pauseReaderScrolling();
+  setProgressSaveError(false);
+  setTimeout(() => {
+    if (closingProgressSaved) return;
+    const p = new URLSearchParams(location.search);
+    for (const key of ["chapter", "page", "page_offset", "read_state"]) p.delete(key);
+    location.replace(`${location.pathname}?${p.toString()}`);
+  }, 0);
+}
+
 let completionWrite = null;
 function saveProgressNow({ keepalive = false, urgent = false } = {}) {
-  if (closingProgressSaved || !currentChapterId) return Promise.resolve(true);
+  if (closingProgressSaved || readStateReset || !currentChapterId) return Promise.resolve(true);
 
   if (typeof updateCurrentFromVisible === "function") updateCurrentFromVisible();
   progressWriter.cancelScheduled();
@@ -1023,6 +1052,7 @@ function saveProgressNow({ keepalive = false, urgent = false } = {}) {
   body.reading_from_chapter_id = activeProgressScope(chapterId) ?? chapterId;
   if (typeof currentPageOffset === "number" && currentPageOffset > 0) body.page_offset = currentPageOffset;
   if (coverage.length) body.reading_coverage = coverage;
+  if (readStateEpoch !== null) body.read_state_epoch = readStateEpoch;
   // Completion is stored at the chapter boundary; viewport offsets at that boundary are equivalent.
   const completionKey = completed ? JSON.stringify([chapterId, pageIndex, body.reading_from_chapter_id, coverage]) : null;
   if (completionKey && completionWrite?.key === completionKey && (completionWrite.confirmed || !urgent)) {
@@ -1034,6 +1064,10 @@ function saveProgressNow({ keepalive = false, urgent = false } = {}) {
       else completionWrite = null;
     }
     if (result.ok) {
+      if (result.reason === "read_state_changed") {
+        reloadAfterReadStateChange();
+        return true;
+      }
       if (!result.saved) return false;
       savedProgressRevision = Math.max(savedProgressRevision, revision);
       readingEvidence.acknowledge(coverage);
@@ -1161,6 +1195,7 @@ let imageLoader = newImageLoader();
 function createPageImage(chapter, page, size) {
   const wrap = document.createElement("div");
   wrap.className = "reader-page";
+  wrap.dataset.chapter = chapter.id;
   const img = document.createElement("img");
   img.dataset.chapter = chapter.id;
   img.dataset.page = String(page);
@@ -1314,6 +1349,7 @@ async function appendChapter(chapter, { scrollToPage = null, pageOffset = 0, ski
   if (startPage > 0) {
     const wrap = document.createElement("div");
     wrap.className = "overlap-reveal-wrap";
+    wrap.dataset.chapter = chapter.id;
     const revealBtn = document.createElement("button");
     revealBtn.className = "overlap-reveal-btn";
     revealBtn.title = "이전 화와 겹치는 페이지 펼쳐보기";
@@ -1365,6 +1401,44 @@ async function appendChapter(chapter, { scrollToPage = null, pageOffset = 0, ski
   }
   if (previousError) postReaderEvent("ready", { chapter_id: currentChapterId, page_index: currentPageIndex });
   return true;
+}
+
+// Continuous reading appends chapters below the reader. Keep only the chapter before the one
+// being read so long sessions do not hold every page image and slow scrolling down.
+const RETAINED_PREVIOUS_CHAPTERS = 1;
+function releasePassedChapters() {
+  if (pendingJumpChapterId || pendingAnchor || pagesEl.classList.contains("positioning")) return;
+  const currentIndex = loadedChapters.findIndex((chapter) => chapter.id === currentChapterId);
+  let count = 0;
+  // A failed page keeps its chapter so it can still be retried before the position is confirmed.
+  while (count < currentIndex - RETAINED_PREVIOUS_CHAPTERS && !pagesEl.querySelector(
+    `img[data-chapter="${CSS.escape(loadedChapters[count].id)}"][data-image-state="failed"]`)) count++;
+  if (!count) return;
+  const kept = pagesEl.querySelector(`:scope > [data-chapter="${CSS.escape(loadedChapters[count].id)}"]`);
+  if (!kept) return;
+  const released = new Set(loadedChapters.slice(0, count).map((chapter) => chapter.id));
+  // Compensate manually so browsers with and without scroll anchoring keep the same view.
+  const root = document.documentElement;
+  root.style.overflowAnchor = "none";
+  const before = kept.getBoundingClientRect().top;
+  while (pagesEl.firstElementChild && pagesEl.firstElementChild !== kept) {
+    const node = pagesEl.firstElementChild;
+    for (const img of node.querySelectorAll("img")) {
+      pageObserver.unobserve(img);
+      visiblePages.delete(img.dataset.key);
+      imageLoader.forget(img);
+    }
+    node.remove();
+  }
+  const delta = kept.getBoundingClientRect().top - before;
+  if (delta) {
+    window.scrollBy(0, delta);
+    lastY += delta;
+    observedScrollY += delta;
+  }
+  requestAnimationFrame(() => { root.style.overflowAnchor = ""; });
+  loadedChapters.splice(0, count);
+  if (released.has(readingFromChapterId)) readingFromChapterId = loadedChapters[0].id;
 }
 
 async function loadNextChapter() {
@@ -1473,6 +1547,7 @@ function updateUrlState(chapterId, page, offset = 0) {
     p.set("series", seriesId);
     p.set("chapter", position.chapterId);
     p.set("page", String(position.page));
+    if (readStateEpoch !== null) p.set("read_state", String(readStateEpoch));
     if (Number.isFinite(position.offset) && position.offset > 0 && position.offset <= 1) {
       p.set("page_offset", String(position.offset));
     } else {
@@ -1497,7 +1572,7 @@ async function jumpToChapter(ch) {
   const differentChapter = currentChapterId !== ch.id;
   if (differentChapter) {
     await saveProgressNow({ keepalive: true });
-    if (sequence !== chapterJumpSequence || closingProgressSaved) return;
+    if (sequence !== chapterJumpSequence || closingProgressSaved || readStateReset) return;
   }
   const loaded = loadedChapters.find((chapter) => chapter.id === ch.id);
   const target = loaded && (pagesEl.querySelector(`img[data-chapter="${CSS.escape(ch.id)}"][data-page="0"]`) || loaded.firstImg);
@@ -1726,7 +1801,7 @@ window.addEventListener(
   () => {
     const y = window.scrollY;
     // Position restoration can move the document far down without a reader scroll gesture.
-    if (!pendingAnchor) setChromeHidden(y > lastY && y > 80);
+    if (!pendingAnchor && y !== lastY) setChromeHidden(y > lastY && y > 80);
     lastY = y;
   },
   { passive: true }
@@ -1761,9 +1836,15 @@ async function load() {
   // The preference scope determines the keys for the remaining settings.
   const settingsRequest = loadReaderSettingsScope().then(() =>
     Promise.all([loadScrollSpeed(), readFullscreenPreference(), loadZoomPercent()]));
-  const [position, chaptersResponse] = await Promise.all([positionRequest, chaptersRequest, settingsRequest]);
+  let [position, chaptersResponse] = await Promise.all([positionRequest, chaptersRequest, settingsRequest]);
   if (!chaptersResponse.ok) return showError();
   seriesData = await chaptersResponse.json();
+  if (Number.isSafeInteger(seriesData.read_state_epoch)) readStateEpoch = seriesData.read_state_epoch;
+  // A restored or reloaded tab keeps the position from before a read reset in its URL.
+  if (initialChapterId && urlReadStateEpoch !== null && readStateEpoch !== null
+      && urlReadStateEpoch !== String(readStateEpoch)) {
+    position = await WebtoonReaderPosition.resolve({ seriesId, fetcher: window.fetch.bind(window) });
+  }
 
   initialChapterId = position.chapterId;
   initialPage = position.pageIndex;
