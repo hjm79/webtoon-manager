@@ -12,7 +12,7 @@ from app.repository.common import (
 
 # ── job_history (스케줄 실행 이력) ───────────────────────────────
 
-_JOB_HISTORY_KEEP_PER_JOB = 30
+_JOB_HISTORY_KEEP_PER_JOB = 100  # 기다무 충전 시각 실행도 "download" 이력에 쌓이므로(3시간 기다무면 하루 8건) 정기 실행 기록이 며칠 만에 밀려나지 않게
 
 
 def add_job_history(job_name: str, started_at: str, finished_at: str, status: str, log: list[str],
@@ -247,3 +247,29 @@ def delete_episode_history_older_than(days: int) -> int:
     with write_transaction() as conn:
         cursor = conn.execute("DELETE FROM episode_history WHERE downloaded_at < ?", (cutoff,))
         return cursor.rowcount
+
+
+def latest_download_results(limit: int = 30) -> dict[tuple[str, str], dict]:
+    """다운로드 실행 기록에서 작품마다 가장 최근 결과(결과 종류, 받은 회차 수, 실행 시각) 하나."""
+    with read_lock() as conn:
+        rows = conn.execute(
+            "SELECT started_at, download_details FROM job_history WHERE job_name = 'download' ORDER BY started_at DESC LIMIT ?",
+            (limit,),
+        ).fetchall()
+    results: dict[tuple[str, str], dict] = {}
+    for row in rows:
+        for title in json.loads(row["download_details"] or "{}").get("titles", ()):
+            results.setdefault((title["platform"], str(title["title_id"])), {
+                "outcome": title["outcome"], "received": len(title.get("episodes") or ()), "at": row["started_at"]})
+    return results
+
+
+def last_downloaded_episodes() -> dict[tuple[str, str], dict]:
+    """작품마다 마지막으로 받은 회차(이력 보관 기간이 지나 지워졌으면 없다)."""
+    with read_lock() as conn:
+        rows = conn.execute(
+            """SELECT platform, title_id, episode_no, subtitle, MAX(downloaded_at) AS downloaded_at
+               FROM episode_history WHERE status = 'success' GROUP BY platform, title_id"""
+        ).fetchall()
+    return {(row["platform"], row["title_id"]): {"episode_no": row["episode_no"], "subtitle": row["subtitle"],
+                                                 "downloaded_at": row["downloaded_at"]} for row in rows}

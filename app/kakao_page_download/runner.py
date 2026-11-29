@@ -8,6 +8,7 @@ import logging
 import os
 import tempfile
 import zipfile
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from app import comicinfo, kakao_cover, kakao_records, repository, waitfree_sync, subscription_scope, workflow_progress
@@ -297,15 +298,17 @@ async def _waitfree_access(client, series_id, episode, receipt, should_continue=
     if receipt:
         return await client.check_waitfree_receipt(series_id, episode.product_id)
     if episode.waitfree_blocked or episode.hidden:
-        return WaitFreeAccess("unavailable")
+        return WaitFreeAccess("unavailable", "숨김 회차" if episode.hidden else "기다무로 열 수 없는 회차")
     info = await client.ticket_info(series_id)
     if info is None:
         if hasattr(client, 'raise_if_unavailable'):
             client.raise_if_unavailable()
-        return WaitFreeAccess("unavailable")
+        return WaitFreeAccess("unavailable", "기다무 이용권 상태를 확인하지 못했습니다")
     if not info.waitfree_ready:
         waitfree_sync.remember(series_id, info.waitfree_available_at)  # 아직 충전 전 — 서버가 알려 준 다음 충전 시각을 저장해 둔다(그 시각에 맞춰 받기/정기 다운로드 건너뛰기에 쓴다)
-        return WaitFreeAccess("unavailable")
+        charged = waitfree_sync.normalize(info.waitfree_available_at) if info.waitfree_available_at else None
+        when = datetime.fromisoformat(charged).astimezone(timezone(timedelta(hours=9))).strftime("%m/%d %H:%M") if charged else "알 수 없음"
+        return WaitFreeAccess("unavailable", f"기다무 충전 전(다음 충전 {when})")
     if should_continue is not None and not should_continue():
         return WaitFreeAccess("unavailable")
     access = await client.use_waitfree_ticket(series_id, episode.product_id, should_continue=should_continue)

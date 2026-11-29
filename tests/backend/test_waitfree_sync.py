@@ -137,9 +137,14 @@ kp.client_from_saved_cookies = lambda session, timeout: LoginClient()
 def make_due(*ids): [waitfree_sync.remember(s, iso(NOW - timedelta(hours=1))) for s in ids]
 def due_ts(sid): return datetime.fromisoformat(nxt(sid))
 for sid in (501, 502, 503): waitfree_sync.remember(sid, iso(NOW + timedelta(hours=5)))
-make_due(501); RESULTS = {501: fake_result()}                                  # 받았는데 충전 시각이 그대로(과거) → 10분 뒤로 미룬다
+make_due(501); RESULTS = {501: fake_result(ticket_used=7)}                     # 기다무로 열었는데 충전 시각이 그대로(과거) → 서버 반영 지연이니 10분 뒤로 미룬다
 asyncio.run(waitfree_job.run_waitfree_due_job(now=NOW))
 assert due_ts(501) == NOW + timedelta(minutes=waitfree_sync.RETRY_MINUTES), nxt(501)
+make_due(501); RESULTS = {501: fake_result()}                                  # 아무것도 못 열었고(사용 거절 등) 새 시각도 없음 → 10분마다 두드리지 않고 지운다
+asyncio.run(waitfree_job.run_waitfree_due_job(now=NOW))
+assert nxt(501) is None and 501 not in [w["title_id"] for w in waitfree_sync.due_webtoons(NOW + timedelta(days=1))], nxt(501)
+assert any("다음 정기 다운로드 때 다시 확인합니다" in line for line in repository.list_job_history()[0]["log"])
+waitfree_sync.remember(501, iso(NOW + timedelta(hours=5)))
 make_due(502); RESULTS = {502: fake_result(error="HTTP 429")}                  # 오류 → 30분
 asyncio.run(waitfree_job.run_waitfree_due_job(now=NOW))
 assert due_ts(502) == NOW + timedelta(minutes=waitfree_sync.ERROR_MINUTES), nxt(502)
@@ -192,6 +197,14 @@ r = run_runner(RunnerClient(eps_locked, ready=True, charged_at="2026-10-14T03:00
 assert r.ticket_used == 4 and nxt(506) == "2026-10-13T18:00:00+00:00", (r.ticket_used, nxt(506))   # 기다무로 열었다: 사용 응답의 다음 충전 시각을 저장
 repository.set_kakao_downloaded_numbers(506, {1, 2, 3, 4, 5})
 run_runner(RunnerClient([ep(n) for n in range(1, 6)], ready=False)); assert nxt(506) is None     # 기다릴 잠긴 회차가 없으면 지운다(정기 다운로드가 그대로 확인)
+repository.set_kakao_downloaded_numbers(506, {1, 2, 3})
+notes = []                                                                                       # 기다무로 안 연 이유가 실행 로그에 남는다
+asyncio.run(kp.run_download(RunnerClient(eps_locked, ready=False, available_at="2026-10-14T00:00:00+09:00"), series_id=506, title=None,
+                            download_root=tempfile.mkdtemp(), max_episodes=50, on_progress=notes.append))
+assert "4번 회차: 기다무 충전 전(다음 충전 10/14 00:00) — 건너뜀" in notes, notes
+blocked = [ep(1), ep(2), ep(3), kp.Episode(product_id=4, title="러너작품 4화", number=4, subtitle="4화", is_free=False, accessible=False, page_count=1, hidden=False, waitfree_blocked=True)]
+notes.clear(); asyncio.run(kp.run_download(RunnerClient(blocked, ready=True), series_id=506, title=None, download_root=tempfile.mkdtemp(), max_episodes=50, on_progress=notes.append))
+assert "4번 회차: 기다무로 열 수 없는 회차 — 건너뜀" in notes, notes
 print("8b) 러너가 충전 시각을 저장/삭제 OK")
 
 # Scenario 9: 설정/목록 API와 스케줄러 등록

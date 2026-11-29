@@ -94,7 +94,12 @@ async def _run_waitfree_batch(due: list[dict], now: datetime, *, recover_waitfre
         elif pending and not waitfree_sync.has_receipt(webtoon["title_id"]):
             waitfree_sync.delay(webtoon["title_id"], waitfree_sync.ERROR_MINUTES, now)
         elif next_at and not waitfree_sync.is_waiting(current, now):
-            waitfree_sync.delay(webtoon["title_id"], waitfree_sync.RETRY_MINUTES, now)  # 받았는데 충전 시각이 그대로 — 서버 반영이 늦은 것이니 잠시 뒤에 다시
+            if getattr(result, "ticket_used", None) is not None:
+                waitfree_sync.delay(webtoon["title_id"], waitfree_sync.RETRY_MINUTES, now)  # 기다무로 열었는데 충전 시각이 그대로 — 서버 반영이 늦은 것이니 잠시 뒤에 다시
+            else:
+                # 아무것도 못 열었는데 새 충전 시각도 없다(사용 거절 등) — 10분마다 두드리지 않고 지운다. 다음 정기 다운로드가 다시 확인해 시각을 채운다.
+                waitfree_sync.forget(webtoon["title_id"])
+                job_status.log_line("download", f"[{webtoon['title']}] 기다무를 쓰지 못했고 다음 충전 시각도 알 수 없어, 다음 정기 다운로드 때 다시 확인합니다")
     if had_pending and not had_error:
         job_status.finish("download", success=False, outcome="partial")
     else:

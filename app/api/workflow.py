@@ -379,6 +379,7 @@ def _file_count(root: str, title: str, platform: str) -> int:
 def _subscriptions() -> list[dict]:
     settings = get_settings()
     result = []
+    last_results, last_episodes = repository.latest_download_results(), repository.last_downloaded_episodes()
     for platform, rows in (("naver", repository.list_by_status(repository.STATUS_ACTIVE)),
                             ("kakao", repository.list_kakao_webtoons_by_status(repository.STATUS_ACTIVE))):
         root = download_roots.naver_root(settings) if platform == "naver" else download_roots.kakao_root(settings)
@@ -390,6 +391,10 @@ def _subscriptions() -> list[dict]:
                            "scope": subscription_scope.get(platform, title_id),
                            "downloaded_count": _file_count(root, title, platform),
                            "last_downloaded_no": row.last_downloaded_no if platform == "naver" else None,
+                           "latest_episode_no": row.latest_episode_no if platform == "naver" else None,
+                           "waitfree_next_at": row["waitfree_next_at"] if platform == "kakao" else None,
+                           "last_episode": last_episodes.get((platform, title_id)),
+                           "last_result": last_results.get((platform, title_id)),
                            "status": progress["state"] if progress else "idle", "progress": progress})
     return result
 

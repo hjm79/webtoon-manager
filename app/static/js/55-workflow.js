@@ -578,6 +578,111 @@ const workflowQueueLabels = {
   retry_download: "다운로드 재시도 대기", blocked_storage: "저장소 연결 대기", failed: "다운로드 실패 · 수동 재시도 가능"
 };
 
+// 구독 작품 현황표: 작품마다 상태 하나(색 + 글자)를 정하고, 손볼 것 → 기다리는 것 → 최신 순으로 보여 준다
+const WORKFLOW_TONE_ORDER = { danger: 0, info: 1, warn: 2, idle: 3, ok: 4 };
+const WORKFLOW_TONE_BADGE = { danger: "job-failed", info: "job-running", warn: "job-partial", idle: "job-idle", ok: "job-success" };
+const WORKFLOW_SUMMARY = [["danger", "확인 필요"], ["info", "받는 중·대기열"], ["warn", "기다무 대기"], ["ok", "최신까지 받음"]];
+
+function formatShortKoreanTime(isoString) {
+  return isoString ? formatKoreanTime(isoString, { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false }) : "";
+}
+
+function workflowRowStatus(item, waitingPosition) {
+  const outcome = item.last_result?.outcome;
+  if (["running", "resting"].includes(item.status)) return { tone: "info", label: "받는 중" };
+  if (waitingPosition) return { tone: "info", label: `대기열 ${waitingPosition}번째`, note: workflowQueueLabels[item.status] };
+  if (["failed", "error", "blocked_auth", "retry_wait", "retry_download", "blocked_storage"].includes(item.status)) {
+    return { tone: "danger", label: item.status === "error" ? "다운로드 실패" : (workflowQueueLabels[item.status] || "확인 필요").split(" · ")[0] };
+  }
+  if (item.status === "deferred") return { tone: "idle", label: "구독 해제로 중단" };
+  if (outcome === "failed") return { tone: "danger", label: "다운로드 실패" };
+  if (outcome === "ticket_required") return { tone: "danger", label: "대여권 필요" };
+  if (outcome === "blocked_auth") return { tone: "danger", label: "재인증 필요" };
+  const behind = item.platform === "naver" && item.latest_episode_no > 0 ? item.latest_episode_no - (item.last_downloaded_no || 0) : 0;
+  if (behind > 0) return { tone: "danger", label: `${behind}개 안 받음` };
+  if (outcome === "waitfree_waiting" || outcome === "waitfree_checking" || item.waitfree_next_at) return { tone: "warn", label: "기다무 대기" };
+  if (!item.downloaded_count) return { tone: "idle", label: item.status === "scheduled" ? "첫 다운로드 예약" : "아직 안 받음" };
+  // "최신"은 근거가 있을 때만: 네이버 최신 무료 회차와 비교했거나, 지난 실행이 새 회차 없음/저장으로 끝났을 때
+  if ((item.platform === "naver" && item.latest_episode_no > 0) || ["up_to_date", "saved"].includes(outcome)) return { tone: "ok", label: "최신" };
+  return { tone: "idle", label: "받은 회차 있음" };
+}
+
+// "다음에 언제 받나": 기다무는 충전 시각(지났으면 곧), 나머지는 다음 정기 실행
+function workflowNextLabel(item) {
+  if (item.waitfree_next_at) return new Date(item.waitfree_next_at) > new Date() ? `기다무 충전 ${formatShortKoreanTime(item.waitfree_next_at)}` : "충전됨 · 곧 받음";
+  return item.next_run_at ? `정기 실행 ${formatShortKoreanTime(item.next_run_at)}` : "예약 없음";
+}
+
+function workflowCell(tag, className, ...children) {
+  const cell = document.createElement(tag);
+  if (className) cell.className = className;
+  cell.append(...children);
+  return cell;
+}
+
+function renderWorkflowSubscriptions(subscriptions, waiting) {
+  const list = document.getElementById("workflow-subscriptions");
+  list.replaceChildren();
+  if (!subscriptions.length) {
+    list.textContent = "구독한 작품이 없습니다. 통합 검색에서 받을 범위를 선택해 등록해주세요.";
+    return;
+  }
+  const rows = subscriptions.map((item, index) => {
+    const waitingPosition = waiting.findIndex((row) => row.platform === item.platform && String(row.title_id) === String(item.title_id)) + 1;
+    return { item, index, status: workflowRowStatus(item, waitingPosition) };
+  }).sort((a, b) => WORKFLOW_TONE_ORDER[a.status.tone] - WORKFLOW_TONE_ORDER[b.status.tone] || a.index - b.index);
+
+  const summary = document.createElement("p");
+  summary.className = "workflow-overview-summary";
+  summary.setAttribute("role", "status");
+  summary.append(workflowCell("span", "workflow-summary-total", `구독 ${rows.length}개`));
+  for (const [tone, label] of WORKFLOW_SUMMARY) {
+    const count = rows.filter((row) => row.status.tone === tone).length;
+    if (!count) continue;
+    const chip = workflowCell("span", `badge ${WORKFLOW_TONE_BADGE[tone]}`, `${label} ${count}`);
+    chip.dataset.tone = tone;
+    summary.append(chip);
+  }
+
+  const table = document.createElement("table");
+  table.className = "workflow-overview-table";
+  const head = document.createElement("thead");
+  head.innerHTML = "<tr><th scope=\"col\">상태</th><th scope=\"col\">작품</th><th scope=\"col\">마지막으로 받은 회차</th><th scope=\"col\">다음</th><th scope=\"col\"><span class=\"visually-hidden\">관리</span></th></tr>";
+  const body = document.createElement("tbody");
+  const modeLabels = { all: "전체 공개 회차", latest: (item) => `최근 ${item.scope?.latest_count || 0}회차부터`, selected: "선택한 회차만", future: "새 회차만" };
+  for (const { item, status } of rows) {
+    const tr = document.createElement("tr");
+    tr.dataset.tone = status.tone;
+    const badge = workflowCell("span", `badge workflow-status ${WORKFLOW_TONE_BADGE[status.tone]}`, status.label);
+    const statusCell = workflowCell("td", "workflow-col-status", badge);
+    if (status.note) statusCell.append(workflowCell("small", "workflow-cell-note", status.note));
+
+    const mode = modeLabels[item.scope?.mode];
+    const titleCell = workflowCell("td", "workflow-col-title", workflowCell("strong", "", item.title));
+    const scope = item.scope?.mode === "all" ? null : typeof mode === "function" ? mode(item) : mode || "기존 구독 범위"; // 기본(전체)은 생략해 줄을 짧게
+    const meta = workflowCell("small", "workflow-cell-note",
+      [item.platform === "kakao" ? "카카오페이지" : "네이버", `받은 파일 ${item.downloaded_count || 0}개`, scope].filter(Boolean).join(" · "));
+    titleCell.append(meta);
+    const sourceLabel = item.added_source === "artist" ? "작가 자동 구독" : item.added_source === "tag" ? "태그 자동 구독" : null;
+    if (sourceLabel) {
+      const source = workflowCell("span", "badge subscription-source", sourceLabel);
+      source.dataset.addedSource = item.added_source;
+      titleCell.append(source);
+    }
+
+    const last = item.last_episode;
+    const lastCell = workflowCell("td", "workflow-col-last", last ? last.subtitle || `${last.episode_no}화` : "—");
+    if (last) lastCell.append(workflowCell("small", "workflow-cell-note", formatShortKoreanTime(last.downloaded_at)));
+
+    const actions = workflowCell("div", "workflow-subscription-actions",
+      makeWorkflowScopeButton(item), makeWorkflowQueueButton(item), makeWorkflowReadButton(item.title, item.platform, item.title_id));
+    tr.append(statusCell, titleCell, lastCell, workflowCell("td", "workflow-col-next", workflowNextLabel(item)), workflowCell("td", "workflow-col-actions", actions));
+    body.appendChild(tr);
+  }
+  table.append(head, body);
+  list.append(summary, table);
+}
+
 function renderWorkflowStatus(data) {
   workflowStatusData = data;
   if (typeof renderKakaoAuthBanner === "function") renderKakaoAuthBanner(data.kakao_auth, data.queue || []);
@@ -638,29 +743,7 @@ function renderWorkflowStatus(data) {
       document.getElementById("workflow-subscribe-error").textContent = `${reason} 완료 후 범위 창을 다시 열어주세요.`;
     }
   }
-  const list = document.getElementById("workflow-subscriptions");
-  list.replaceChildren();
-  for (const item of data.subscriptions || []) {
-    const row = document.createElement("div");
-    const text = document.createElement("span");
-    const modeLabel = { all: "전체 공개 회차", latest: `최근 ${item.scope?.latest_count || 0}회차부터`, selected: "선택한 회차만", future: "새 회차만" }[item.scope?.mode] || "기존 구독 범위";
-    const stateLabel = { ...workflowQueueLabels, available: "받은 회차 있음", idle: "대기 중", scheduled: "예약 대기", running: "다운로드 중", resting: "휴식 중", success: "완료", deferred: "구독 해제로 중단", error: "실패" }[item.status] || "구독 중";
-    const waitingPosition = waiting.findIndex((row) => row.platform === item.platform && String(row.title_id) === String(item.title_id)) + 1;
-    text.textContent = `${item.title} · ${stateLabel}${waitingPosition ? ` · 대기열 ${waitingPosition}번째` : ""} · 받은 회차 ${item.downloaded_count || 0}개 · ${modeLabel}`;
-    const sourceLabel = item.added_source === "artist" ? "작가 자동 구독" : item.added_source === "tag" ? "태그 자동 구독" : null;
-    if (sourceLabel) {
-      const source = document.createElement("span");
-      source.className = "badge subscription-source";
-      source.dataset.addedSource = item.added_source;
-      source.textContent = sourceLabel;
-      text.append(document.createTextNode(" "), source);
-    }
-    const actions = document.createElement("div");
-    actions.className = "workflow-subscription-actions";
-    actions.append(makeWorkflowScopeButton(item), makeWorkflowQueueButton(item), makeWorkflowReadButton(item.title, item.platform, item.title_id));
-    row.append(text, actions); list.appendChild(row);
-  }
-  if (!list.children.length) list.textContent = "구독한 작품이 없습니다. 통합 검색에서 받을 범위를 선택해 등록해주세요.";
+  renderWorkflowSubscriptions(data.subscriptions || [], waiting);
   for (const button of document.querySelectorAll("[data-scope-title-id]")) {
     const reason = workflowScopeRestriction({ platform: button.dataset.scopePlatform, title_id: button.dataset.scopeTitleId });
     button.disabled = !!reason;

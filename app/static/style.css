@@ -1256,11 +1256,41 @@ select {
 .workflow-search h2 { margin: 0 0 8px; font-size: 18px; }
 .workflow-overview > div, .workflow-overview > progress { margin-bottom: 8px; }
 .workflow-overview progress { width: 100%; }
-.workflow-subscriptions { display: grid; gap: 6px; }
-.workflow-subscriptions > div { display: flex; align-items: center; gap: 10px; justify-content: space-between; flex-wrap: wrap; }
-.workflow-subscriptions > div > span { min-width: 0; overflow-wrap: anywhere; flex: 1 1 220px; }
-.workflow-subscription-actions { display: flex; gap: 6px; flex-wrap: wrap; flex: 0 0 auto; max-width: 100%; }
-.workflow-subscriptions button { flex: 0 0 auto; }
+.workflow-subscriptions { display: grid; gap: 10px; }
+.visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.workflow-overview-summary { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0; }
+.workflow-summary-total { font-weight: 600; margin-right: 4px; }
+.workflow-overview-summary .badge { font-size: 13px; padding: 4px 10px; white-space: nowrap; }
+.workflow-overview-table { width: 100%; border-collapse: collapse; font-size: 14px; }
+.workflow-overview-table th { text-align: left; font-size: 12px; font-weight: 600; color: var(--muted); padding: 6px 10px; border-bottom: 1px solid var(--border); white-space: nowrap; }
+.workflow-overview-table td { padding: 10px; border-bottom: 1px solid var(--border); vertical-align: middle; }
+.workflow-overview-table tr[data-tone="danger"] td:first-child { box-shadow: inset 3px 0 0 var(--danger); }
+.workflow-overview-table tr[data-tone="warn"] td:first-child { box-shadow: inset 3px 0 0 var(--warn); }
+.workflow-col-status { width: 1%; white-space: nowrap; }
+.badge.workflow-status { font-size: 13px; font-weight: 600; padding: 4px 10px; white-space: nowrap; }
+.workflow-col-title strong { display: block; overflow-wrap: anywhere; }
+.workflow-col-title .badge.subscription-source { margin-top: 4px; display: inline-block; }
+.workflow-col-last { overflow-wrap: anywhere; }
+.workflow-col-next { white-space: nowrap; color: var(--muted); }
+.workflow-cell-note { display: block; margin-top: 2px; color: var(--muted); font-size: 12px; }
+.workflow-col-actions { width: 1%; }
+.workflow-subscription-actions { display: flex; gap: 6px; flex-wrap: nowrap; justify-content: flex-end; }
+.workflow-subscription-actions button { flex: 0 0 auto; min-height: 36px; white-space: nowrap; }
+@media (max-width: 760px) {
+  .workflow-overview-table thead { display: none; }
+  .workflow-overview-table, .workflow-overview-table tbody, .workflow-overview-table tr, .workflow-overview-table td { display: block; width: 100%; }
+  .workflow-overview-table tr { position: relative; padding: 12px 12px 12px 14px; border: 1px solid var(--border); border-radius: 10px; margin-bottom: 8px; }
+  .workflow-overview-table tr[data-tone="danger"] { border-left: 4px solid var(--danger); }
+  .workflow-overview-table tr[data-tone="warn"] { border-left: 4px solid var(--warn); }
+  .workflow-overview-table td { padding: 0; border: 0; }
+  .workflow-overview-table tr[data-tone] td:first-child { box-shadow: none; }
+  .workflow-col-status { margin-bottom: 6px; }
+  .workflow-col-last, .workflow-col-next { margin-top: 6px; font-size: 13px; }
+  .workflow-col-last::before { content: "마지막으로 받은 회차 · "; color: var(--muted); }
+  .workflow-col-last .workflow-cell-note { display: inline; margin-left: 6px; }
+  .workflow-subscription-actions { margin-top: 10px; justify-content: flex-start; flex-wrap: wrap; }
+  .workflow-subscription-actions button { min-height: 44px; }
+}
 .badge.subscription-source { background: #eef0ff; color: #4a4ad6; white-space: nowrap; }
 .workflow-queue-panel h3 { margin: 14px 0 6px; font-size: 15px; }
 .workflow-queue { display: grid; gap: 8px; padding-left: 24px; }

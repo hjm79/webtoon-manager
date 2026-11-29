@@ -58,7 +58,8 @@ const { naver, kakao, subscribed } = require("./factories");
 
   run('renderWorkflowStatus({progress:{state:"deferred",title:"중단 작품",completed:1,total:3,error:"구독 상태가 해제로 바뀌어 다음 회차를 받지 않았습니다."},subscriptions:[{platform:"naver",title_id:"50",title:"중단 작품",status:"deferred",downloaded_count:1,scope:{mode:"all"}}]});');
   ok($("workflow-state").textContent === "구독 해제로 중단" && $("workflow-progress-detail").textContent.includes("다음 회차를 받지 않았습니다"), "구독 해제로 보류된 다운로드는 완료로 표시하지 않고 정확한 중단 사유를 표시");
-  ok($("workflow-subscriptions").textContent.includes("중단 작품 · 구독 해제로 중단") && !$("workflow-subscriptions").textContent.includes("중단 작품 · 완료"), "작품별 현황도 중단과 성공을 구분");
+  const stopped = $("workflow-subscriptions").querySelector("tbody tr .workflow-status");
+  ok(stopped.textContent === "구독 해제로 중단" && !$("workflow-subscriptions").textContent.includes("최신"), "작품별 현황도 중단과 성공을 구분");
   ok(!calls.some((call) => call.method !== "GET"), "읽기 상태 확인과 목록 갱신은 구독·파일·설정을 변경하는 요청을 보내지 않음");
   done();
 })();

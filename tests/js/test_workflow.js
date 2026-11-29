@@ -125,10 +125,11 @@ const { makeApp, idle, waitFor, ok, done } = require("./harness");
   ok(await w.__scope === null && saved.length === 1, "취소는 구독·다운로드 요청을 만들지 않음");
   run('renderWorkflowStatus({next_run_at:"2026-11-14T03:00:00+09:00",progress:{state:"resting",title:"작품",total:25,completed:10,failed:1,current_episode_no:10,rest_until:"2026-11-13T14:30:00+09:00"},subscriptions:[{title:"작품",platform:"naver",downloaded_count:10,scope:{mode:"latest",latest_count:10}}]});');
   ok($("workflow-state").textContent.includes("휴식") && $("workflow-progress-detail").textContent.includes("10/25") && $("workflow-progress-detail").textContent.includes("실패 1"), "진행·휴식·실패 수를 구조화된 상태에서 표시");
-  ok($("workflow-next-run").textContent.includes("3:00") && $("workflow-subscriptions").textContent.includes("받은 회차 10개"), "다음 예약과 작품별 실제 받은 수 표시");
+  ok($("workflow-next-run").textContent.includes("3:00") && $("workflow-subscriptions").textContent.includes("받은 파일 10개"), "다음 예약과 작품별 실제 받은 수 표시");
   run('renderWorkflowStatus({next_run_at:null,progress:null,subscriptions:[{title:"보유 작품",platform:"naver",status:"available",downloaded_count:1,scope:{mode:"latest",latest_count:1}},{title:"대기 작품",platform:"naver",status:"idle",downloaded_count:0,scope:{mode:"future"}}]});');
-  ok($("workflow-subscriptions").textContent.includes("보유 작품 · 받은 회차 있음 · 받은 회차 1개") && !$("workflow-subscriptions").textContent.includes("예약 대기"), "재시작 후 파일이 있으면 완료나 예약 대기를 단정하지 않고 보유 상태 표시");
-  ok($("workflow-subscriptions").textContent.includes("대기 작품 · 대기 중") && $("workflow-next-run").textContent.includes("등록된 다운로드 예약이 없습니다"), "예약 없는 대기 상태와 다음 예약 유무를 분리해 표시");
+  const subscriptionRow = (title) => [...$("workflow-subscriptions").querySelectorAll("tbody tr")].find((tr) => tr.querySelector("strong").textContent === title);
+  ok(subscriptionRow("보유 작품").querySelector(".workflow-status").textContent === "받은 회차 있음" && subscriptionRow("보유 작품").textContent.includes("받은 파일 1개") && !$("workflow-subscriptions").textContent.includes("최신"), "재시작 후 파일이 있으면 최신이나 예약 대기를 단정하지 않고 보유 상태 표시");
+  ok(subscriptionRow("대기 작품").querySelector(".workflow-status").textContent === "아직 안 받음" && subscriptionRow("대기 작품").textContent.includes("예약 없음") && $("workflow-next-run").textContent.includes("등록된 다운로드 예약이 없습니다"), "예약 없는 대기 상태와 다음 예약 유무를 분리해 표시");
 
   run('window.__reader = openEmbeddedReader("작품","naver");'); await w.__reader;
   ok($("workflow-reader-dialog").open && $("workflow-reader-status").textContent.includes("아직 다운로드한"), "미다운로드 상태를 설명하고 읽기 진입 유지");
