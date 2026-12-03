@@ -273,10 +273,11 @@ select {
 /* 기다무 충전 시각 다운로드 예정 목록 */
 #waitfree-schedule-box h4 { margin: 12px 0 6px; font-size: 13px; }
 .waitfree-schedule-list { list-style: none; margin: 0; padding: 0; }
-.waitfree-schedule-list li { display: flex; align-items: center; gap: 12px; padding: 7px 12px; margin-bottom: 6px; border: 1px solid var(--border); border-radius: 6px; background: var(--card); font-size: 13px; }
+.waitfree-schedule-list li { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; padding: 7px 12px; margin-bottom: 6px; border: 1px solid var(--border); border-radius: 6px; background: var(--card); font-size: 13px; }
 .waitfree-time { font-weight: 600; min-width: 112px; }
 .waitfree-title { flex: 1; }
 .waitfree-left { color: var(--muted); font-size: 12px; white-space: nowrap; }
+.waitfree-extra { color: var(--muted); font-size: 12px; }
 /* 웹툰 목록: 요일별 탭, 더 보기 */
 /* 아래 선은 border가 아니라 안쪽 그림자로 그린다 — 탭 버튼이 음수 마진으로 선 위에 겹치면 줄이 세로로 1px 넘쳐서 작은 세로 스크롤바가 생기고 끌면 움직였다 */
 .weekday-tabs { display: flex; gap: 2px; margin: 4px 0 14px; box-shadow: inset 0 -1px 0 var(--border); overflow-x: auto; overflow-y: hidden; overscroll-behavior-x: contain; white-space: nowrap; -webkit-overflow-scrolling: touch; }
@@ -608,8 +609,15 @@ select {
 
 .manual-run-buttons {
   display: flex;
+  flex-wrap: wrap; /* 좁은 화면(모바일)에서 버튼이 넘치면 다음 줄로 내려간다 — 한 줄에 억지로 넣으면 글자가 세로로 쪼개지고 화면 밖으로 밀린다 */
   gap: 8px;
   margin-bottom: 16px;
+}
+.manual-run-buttons button {
+  white-space: nowrap; /* 버튼 글자는 줄바꿈하지 않는다 */
+}
+.manual-run-buttons .run-target-select {
+  max-width: 100%; /* 선택 상자가 화면보다 커지지 않는다 */
 }
 
 .job-status-block { margin-top: 14px; }
