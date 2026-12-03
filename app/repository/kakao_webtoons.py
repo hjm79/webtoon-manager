@@ -2,6 +2,7 @@
 """
 
 import json
+from datetime import datetime, timezone
 
 from app.db import LEGACY_KAKAO_ID_LIMIT, fetchall, fetchone, write_transaction
 from app.file_utils import title_key
@@ -43,7 +44,7 @@ def _row_to_kakao_webtoon(row) -> dict:
         "finish_notified": bool(row["finish_notified"]), "finish_ack": bool(row["finish_ack"]),
         "ticket_notified_no": row["ticket_notified_no"], "caught_up_notified_no": row["caught_up_notified_no"],
         "new_episode_seen_no": row["new_episode_seen_no"], "waitfree_next_at": row["waitfree_next_at"],
-        "waitfree_left": row["waitfree_left"], "rental_left": row["rental_left"], "waitfree_period_minutes": row["waitfree_period_minutes"],
+        "waitfree_left": row["waitfree_left"], "rental_left": row["rental_left"], "waitfree_period_minutes": row["waitfree_period_minutes"], "waitfree_counted_at": row["waitfree_counted_at"],
     }
 
 
@@ -186,11 +187,13 @@ def set_kakao_waitfree_next_at(title_id: int, next_at: str | None) -> None:
 
 
 def set_kakao_waitfree_remaining(title_id: int, waitfree_left: int, rental_left: int, period_minutes: int) -> None:
-    """다운로드 때 센 남은 회차(기다무로 열 회차/대여권으로 받을 회차)와 기다무 충전 주기(분, 모르면 0)를 저장한다. 추적하지 않는 작품이면 아무것도 하지 않는다."""
+    """다운로드 때 센 남은 회차(기다무로 열 회차/대여권으로 받을 회차)와 기다무 충전 주기(분, 모르면 0)를 센 시각과 함께 저장한다. 추적하지 않는 작품이면 아무것도 하지 않는다.
+    이번 실행에서 주기를 못 알아냈으면(0) 전에 알아낸 주기를 그대로 둔다 — 작품의 충전 주기는 거의 바뀌지 않는다."""
     with write_transaction() as conn:
         conn.execute(
-            "UPDATE kakao_webtoons SET waitfree_left = ?, rental_left = ?, waitfree_period_minutes = ? WHERE title_id = ?",
-            (waitfree_left, rental_left, period_minutes, title_id),
+            "UPDATE kakao_webtoons SET waitfree_left = ?, rental_left = ?, waitfree_period_minutes = COALESCE(NULLIF(?, 0), waitfree_period_minutes),"
+            " waitfree_counted_at = ? WHERE title_id = ?",
+            (waitfree_left, rental_left, period_minutes, datetime.now(timezone.utc).isoformat(), title_id),
         )
 
 

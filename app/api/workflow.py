@@ -10,7 +10,7 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel, Field, field_validator
 
 from app import auto_subscribe, daily_plus, download_cooldown, download_roots, job_status, kakao_api, kakao_catalog, kakao_page_download
-from app import kakao_page_auth, kakao_records, manual_download, naver_api, repository, subscription_scope, workflow_progress
+from app import kakao_page_auth, kakao_records, manual_download, naver_api, repository, subscription_scope, waitfree_sync, workflow_progress
 from app.api import kakao_webtoons, webtoons
 from app.config import get_settings
 from app.cookie_loader import get_adult_cookies
@@ -376,6 +376,13 @@ def _file_count(root: str, title: str, platform: str) -> int:
         return 0
 
 
+def _waitfree_remaining(row: dict) -> dict:
+    """카카오 작품의 남은 기다무/대여권 회차와 마지막 기다무 회차를 받는 예상 시각(모르면 None), 센 시각."""
+    last_at = waitfree_sync.last_waitfree_at(row) if row["waitfree_next_at"] else None
+    return {"waitfree_left": row["waitfree_left"], "rental_left": row["rental_left"],
+            "waitfree_last_at": last_at.isoformat() if last_at else None, "waitfree_counted_at": row["waitfree_counted_at"]}
+
+
 def _subscriptions() -> list[dict]:
     settings = get_settings()
     result = []
@@ -393,6 +400,7 @@ def _subscriptions() -> list[dict]:
                            "last_downloaded_no": row.last_downloaded_no if platform == "naver" else None,
                            "latest_episode_no": row.latest_episode_no if platform == "naver" else None,
                            "waitfree_next_at": row["waitfree_next_at"] if platform == "kakao" else None,
+                           **(_waitfree_remaining(row) if platform == "kakao" else {}),
                            "last_episode": last_episodes.get((platform, title_id)),
                            "last_result": last_results.get((platform, title_id)),
                            "status": progress["state"] if progress else "idle", "progress": progress})

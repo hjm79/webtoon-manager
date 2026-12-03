@@ -613,6 +613,16 @@ function workflowNextLabel(item) {
   return item.next_run_at ? `정기 실행 ${formatShortKoreanTime(item.next_run_at)}` : "예약 없음";
 }
 
+// 카카오 기다무 작품의 남은 회차 한 줄 — 다운로드 때 센 값이라 센 시각을 같이 보여 준다. 모르면 빈 문자열
+function workflowRemainingNote(item) {
+  const parts = [];
+  if (item.waitfree_left > 0) parts.push(`기다무 ${item.waitfree_left}회 남음`);
+  if (item.rental_left > 0) parts.push(`대여권 ${item.rental_left}회`);
+  if (item.waitfree_last_at) parts.push(`끝 ${formatShortKoreanTime(item.waitfree_last_at)}`);
+  if (parts.length && item.waitfree_counted_at) parts.push(`${formatShortKoreanTime(item.waitfree_counted_at)} 기준`);
+  return parts.join(" · ");
+}
+
 function workflowCell(tag, className, ...children) {
   const cell = document.createElement(tag);
   if (className) cell.className = className;
@@ -676,7 +686,10 @@ function renderWorkflowSubscriptions(subscriptions, waiting) {
 
     const actions = workflowCell("div", "workflow-subscription-actions",
       makeWorkflowScopeButton(item), makeWorkflowQueueButton(item), makeWorkflowReadButton(item.title, item.platform, item.title_id));
-    tr.append(statusCell, titleCell, lastCell, workflowCell("td", "workflow-col-next", workflowNextLabel(item)), workflowCell("td", "workflow-col-actions", actions));
+    const nextCell = workflowCell("td", "workflow-col-next", workflowNextLabel(item));
+    const remaining = workflowRemainingNote(item);
+    if (remaining) nextCell.append(workflowCell("small", "workflow-cell-note", remaining));
+    tr.append(statusCell, titleCell, lastCell, nextCell, workflowCell("td", "workflow-col-actions", actions));
     body.appendChild(tr);
   }
   table.append(head, body);

@@ -16,6 +16,7 @@ const {makeApp,idle,ok,done}=require('./harness');
       {platform:'naver',title_id:'6',title:'이미 받은 구독 작품',status:'available',downloaded_count:200,scope:{mode:'all'},last_downloaded_no:198,latest_episode_no:200,
         last_episode:{episode_no:198,subtitle:'198화',downloaded_at:'2026-11-26T18:00:05+00:00'},last_result:{outcome:'up_to_date',received:0,at:'2026-11-28T18:00:00+00:00'}},
       {platform:'kakao',title_id:'7',title:'기다무 작품',status:'available',downloaded_count:12,scope:{mode:'all'},waitfree_next_at:'2099-01-01T00:00:00+00:00',
+        waitfree_left:5,rental_left:2,waitfree_last_at:'2099-01-01T12:00:00+00:00',waitfree_counted_at:'2026-11-28T18:00:11+00:00',
         last_result:{outcome:'waitfree_waiting',received:1,at:'2026-11-28T18:00:11+00:00'}},
     ],
   };
@@ -36,6 +37,9 @@ const {makeApp,idle,ok,done}=require('./harness');
   ok(status('기다무 작품').querySelector('.workflow-status').textContent==='기다무 대기'&&status('기다무 작품').querySelector('.workflow-col-next').textContent.startsWith('기다무 충전 '),'카카오 작품: 기다무 대기 상태와 다음 충전 시각');
   ok(rows[0].dataset.tone==='danger'&&rows[rows.length-1].dataset.tone==='warn','손볼 작품이 먼저, 기다리는 작품이 뒤에 온다');
   const summary=$('workflow-subscriptions').querySelector('.workflow-overview-summary').textContent;
+  const remaining=status('기다무 작품').querySelector('.workflow-col-next .workflow-cell-note')?.textContent||'';
+  ok(remaining.startsWith('기다무 5회 남음 · 대여권 2회 · 끝 ')&&remaining.endsWith(' 기준'),'기다무 작품의 다음 칸에 남은 회차·끝나는 시각·센 시각');
+  ok(!status('이미 받은 구독 작품').querySelector('.workflow-col-next .workflow-cell-note'),'남은 회차를 모르는 작품엔 줄을 붙이지 않음');
   ok(summary.includes('구독 4개')&&summary.includes('확인 필요 1')&&summary.includes('받는 중·대기열 2')&&summary.includes('기다무 대기 1'),'맨 위 요약에 상태별 개수');
   ok($('workflow-subscriptions').textContent.includes('이미 받은 구독 작품')&&$('workflow-subscriptions').textContent.includes('대기열 1번째'),'구독 관리 기능을 유지하고 실제 대기 순번을 표시');
   run('Object.keys(pageLoaders).filter(p=>p!=="downloads").forEach(p=>pageLoaders[p]=()=>{});');

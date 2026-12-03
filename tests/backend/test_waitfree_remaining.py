@@ -48,8 +48,8 @@ assert run(1, Site(items, waitfree=True)) == (2, 2, 1440), "충전돼 있어 2�
 assert run(2, Site(items, waitfree=False)) == (3, 2, 1440), "충전 전이면 못 열었으니 2·3·4가 남는다"
 assert run(3, Site(items, waitfree=False, series_period=720)) == (3, 2, 720), "작품 정보의 주기가 있으면 그것을 쓴다"
 assert run(4, Site(items, waitfree=False, series_period=720), rental=True) == (3, 0, 720), "대여권 자동 사용으로 5·6을 열어 받았으면 대여권 남은 회차는 0"
-assert run(5, Site([free(1), item(2), item(3)], waitfree=False, series_waitfree=False)) == (0, 2, 0), "기다무가 없는 작품: 기다무 0, 대여권 회차 2, 주기 모름(0)"
-assert run(6, Site([free(1), free(2)])) == (0, 0, 0), "잠긴 회차가 없으면 둘 다 0"
+assert run(5, Site([free(1), item(2), item(3)], waitfree=False, series_waitfree=False)) == (0, 2, None), "기다무가 없는 작품: 기다무 0, 대여권 회차 2, 주기 모름(None)"
+assert run(6, Site([free(1), free(2)])) == (0, 0, None), "잠긴 회차가 없으면 둘 다 0, 주기는 모름(None)"
 
 # Scenario 3: 목록 화면용 계산 — 마지막 기다무 회차를 받는 시각
 def seed(series_id, next_at, wf, rental, period):
@@ -67,6 +67,16 @@ v = seed(13, NEXT, 0, 2, 1440); assert v["last_at"] is None and v["waitfree_left
 repository.upsert_new_kakao_webtoon(15, "작품"); waitfree_sync.remember(15, NEXT)
 v = next(i for i in waitfree_sync.schedule_view() if i["title_id"] == 15)
 assert v["waitfree_left"] is None and v["rental_left"] is None and v["last_at"] is None, "아직 한 번도 다운로드하지 않아 모르면 전부 None"
+
+# Scenario 3b: 주기를 이번에 못 알아내면(0) 전에 알아낸 주기를 지키고, 센 시각을 남긴다
+v = seed(16, NEXT, 4, 0, 180); assert datetime.fromisoformat(v["last_at"]) == datetime.fromisoformat(v["due_at"]) + timedelta(hours=9) and v["counted_at"], v
+before = datetime.now(timezone.utc)
+repository.set_kakao_waitfree_remaining(16, 3, 0, 0)
+w = repository.get_kakao_webtoon(16)
+assert w["waitfree_period_minutes"] == 180 and w["waitfree_left"] == 3, "주기를 몰랐던 실행이 알던 주기를 0으로 지우지 않는다"
+assert datetime.fromisoformat(w["waitfree_counted_at"]) >= before, "센 시각을 매번 새로 남긴다"
+repository.set_kakao_waitfree_remaining(16, 3, 0, 720); assert repository.get_kakao_webtoon(16)["waitfree_period_minutes"] == 720, "새로 알아낸 주기는 덮어쓴다"
+assert waitfree_sync.last_waitfree_at({"title_id": 16, "waitfree_next_at": "잘못된 값", "waitfree_left": 2, "waitfree_period_minutes": 60}) is None, "충전 시각을 못 읽으면 None"
 
 # Scenario 4: 설정 API가 그대로 내려준다
 async def api():

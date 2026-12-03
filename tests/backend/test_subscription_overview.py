@@ -1,6 +1,7 @@
 """구독 작품 목록이 작품마다 마지막으로 받은 회차, 가장 최근 실행 결과, 안 받은 무료 회차 기준, 기다무 충전 시각을 함께 준다."""
 import asyncio
 import json
+from datetime import datetime
 
 import httpx
 
@@ -14,6 +15,7 @@ repository.update_last_downloaded_no("11", 8)
 repository.update_latest_episode_no("11", 10)
 repository.upsert_new_kakao_webtoon(22, "카카오 작품")
 repository.set_kakao_waitfree_next_at(22, "2030-01-02T03:04:05+00:00")
+repository.set_kakao_waitfree_remaining(22, 3, 1, 180)
 
 repository.add_episode_history("11", "네이버 작품", 7, "7화", "success")
 repository.add_episode_history("11", "네이버 작품", 8, "8화", "success")
@@ -49,6 +51,9 @@ async def status_rows():
     assert naver["last_episode"]["episode_no"] == 8 and naver["last_result"]["received"] == 2
     assert kakao["latest_episode_no"] is None and kakao["waitfree_next_at"] == "2030-01-02T03:04:05+00:00"
     assert kakao["last_episode"]["subtitle"] == "3화" and kakao["last_result"]["outcome"] == "waitfree_waiting"
+    assert kakao["waitfree_left"] == 3 and kakao["rental_left"] == 1 and kakao["waitfree_counted_at"], kakao
+    assert datetime.fromisoformat(kakao["waitfree_last_at"]) > datetime.fromisoformat("2030-01-02T09:04:05+00:00"), "남은 3회 × 3시간 → 충전 시각 + 6시간 뒤쯤"
+    assert "waitfree_left" not in naver, "네이버 작품에는 기다무 남은 회차가 없다"
 
 
 asyncio.run(status_rows())

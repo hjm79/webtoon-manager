@@ -139,6 +139,7 @@ function waitfreeExtraText(item) {
   if (item.waitfree_left > 0) parts.push(`남은 기다무 회차 ${item.waitfree_left}회`);
   if (item.rental_left > 0) parts.push(`대여권 회차 ${item.rental_left}회`);
   if (item.last_at) parts.push(`마지막 회차 다운로드 ${formatKstFull(item.last_at)}`);
+  if (parts.length && item.counted_at) parts.push(`${formatKstShort(item.counted_at)} 기준`);
   return parts.join(" · ");
 }
 

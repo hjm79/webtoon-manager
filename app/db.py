@@ -91,6 +91,7 @@ CREATE TABLE IF NOT EXISTS kakao_webtoons (
     waitfree_left INTEGER,                       -- 다운로드 때 센 "기다무로 열어야 하는 남은 회차 수"(다운로드 예정 목록에 표시). NULL = 아직 모름
     rental_left INTEGER,                         -- 다운로드 때 센 "대여권으로 받아야 하는 남은 회차 수"
     waitfree_period_minutes INTEGER,             -- 기다무 충전 주기(분, 0/NULL = 모름) — 마지막 기다무 회차를 받는 시각 계산용
+    waitfree_counted_at TEXT,                    -- 남은 회차를 센 시각(UTC ISO) — 화면에 "언제 기준" 숫자인지 보여 준다
     waitfree_next_at TEXT,                       -- 서버가 알려 준 기다무 다음 충전 시각(UTC ISO). 기다무 충전 시각에 맞춰 받기/정기 다운로드 건너뛰기에 쓴다. NULL = 모름/기다릴 필요 없음
     ticket_notified_no INTEGER,                  -- "대여권 충전이 필요합니다" 디스코드 알림을 보낸 회차 번호(같은 회차는 다시 알리지 않는다). NULL = 알린 적 없음
     caught_up_notified_no INTEGER,               -- "더 이상 받을 회차가 없습니다" 알림을 보낸 마지막 회차 번호(같은 마지막 회차는 다시 알리지 않는다). NULL = 아직 기준 없음
@@ -227,6 +228,7 @@ _MIGRATIONS = [
     ("kakao_webtoons", "waitfree_left", "ALTER TABLE kakao_webtoons ADD COLUMN waitfree_left INTEGER"),
     ("kakao_webtoons", "rental_left", "ALTER TABLE kakao_webtoons ADD COLUMN rental_left INTEGER"),
     ("kakao_webtoons", "waitfree_period_minutes", "ALTER TABLE kakao_webtoons ADD COLUMN waitfree_period_minutes INTEGER"),
+    ("kakao_webtoons", "waitfree_counted_at", "ALTER TABLE kakao_webtoons ADD COLUMN waitfree_counted_at TEXT"),
     ("kakao_webtoons", "ticket_notified_no", "ALTER TABLE kakao_webtoons ADD COLUMN ticket_notified_no INTEGER"),
     ("kakao_webtoons", "caught_up_notified_no", "ALTER TABLE kakao_webtoons ADD COLUMN caught_up_notified_no INTEGER"),
     ("webtoons", "new_episode_seen_no", "ALTER TABLE webtoons ADD COLUMN new_episode_seen_no INTEGER"),
