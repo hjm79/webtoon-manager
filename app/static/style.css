@@ -1407,3 +1407,49 @@ select {
 .library-folder-list { display: grid; gap: 4px; max-height: 280px; overflow-y: auto; margin: 6px 0 12px; padding: 6px; border: 1px solid var(--border); border-radius: 8px; font-size: 13px; color: var(--muted); }
 .library-folder-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; color: var(--text); }
 .library-folder-row span { min-width: 0; overflow-wrap: anywhere; }
+
+/* ── 다크 모드 ── <html data-theme="dark">(index.html head 스크립트·05-theme.js가 정한다) */
+.theme-toggle { flex-shrink: 0; }
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #121316;
+  --card: #1c1d21;
+  --border: #33353c;
+  --text: #e7e7ea;
+  --muted: #a0a0a8;
+  --accent: #2ec26f;
+  --select: #6b9bff;
+  --danger: #ff6b6f;
+  --warn: #f5b443;
+  --surface-alt: #25272c;
+  --accent-bg: #18263a;
+}
+:root[data-theme="dark"] .workspace-tab.active { color: var(--bg); }
+:root[data-theme="dark"] :is(.webtoon-card img, .thumb-placeholder) { background: #2a2c31; }
+:root[data-theme="dark"] #manual-table th, :root[data-theme="dark"] #kakao-manual-table th { background: var(--surface-alt); }
+:root[data-theme="dark"] .chip.chip-selected { background: #1d3157; color: #a9c5ff; }
+:root[data-theme="dark"] .chip.chip-available { background: var(--surface-alt); }
+:root[data-theme="dark"] .chip:hover { filter: brightness(1.15); }
+:root[data-theme="dark"] :is(.badge.unsubscribed, .badge.job-idle, .badge.job-cancelled) { background: var(--surface-alt); }
+:root[data-theme="dark"] :is(.badge.active, .badge.job-success) { background: #173a27; color: #6ee0a0; }
+:root[data-theme="dark"] :is(.badge.excluded, .badge.job-error) { background: #3d1c1e; color: #ff9a9c; }
+:root[data-theme="dark"] .badge.job-failed { background: #3d1c1e; color: #ff9a9c; }
+:root[data-theme="dark"] .badge.finished { background: #3a2c12; color: #f5c26b; }
+:root[data-theme="dark"] .badge.job-partial { background: #3a2c12; color: #f5c26b; }
+:root[data-theme="dark"] :is(.badge.paused, .badge.subscription-source) { background: #25264a; color: #a9a9ff; }
+:root[data-theme="dark"] .badge.job-running { background: #1d3157; color: #a9c5ff; }
+:root[data-theme="dark"] .library-episode-badge.is-read { background: #173a27; color: #6ee0a0; }
+:root[data-theme="dark"] .library-episode-badge.is-reading { background: #1d3157; color: #a9c5ff; }
+:root[data-theme="dark"] .day-chip:has(input:checked) { background: #173a27; color: #6ee0a0; }
+:root[data-theme="dark"] .folder-favorite-chip { background: #173a27; border-color: #2a6644; }
+:root[data-theme="dark"] .folder-favorite-chip button { color: #6ee0a0; }
+:root[data-theme="dark"] :is(.folder-favorite-chip .folder-favorite-name:hover, .folder-favorite-chip-active) { background: #1f4d33; }
+:root[data-theme="dark"] .folder-favorite-chip .folder-favorite-remove { color: #8cc7a5; }
+:root[data-theme="dark"] .folder-favorite-star { background: #3a2f12; border-color: #6b5520; color: #f5d27a; }
+:root[data-theme="dark"] .folder-favorite-star:hover { background: #4a3c17; }
+:root[data-theme="dark"] .kakao-auth-banner { background: #2e2512; border-color: #6b5520; color: #f5d68f; }
+:root[data-theme="dark"] .kp-wait { color: var(--text); }
+:root[data-theme="dark"] .kp-before { color: var(--muted); }
+:root[data-theme="dark"] :is(.workflow-error, .kakao-manual-summary .warn, .backup-report .backup-warnings li, .folder-picker-warn) { color: #ff9a8f; }
+:root[data-theme="dark"] .library-episode-link:hover { background: var(--surface-alt); }
+:root[data-theme="dark"] :is(input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):not([type="range"]), textarea) { background-color: #16171b; color: var(--text); }

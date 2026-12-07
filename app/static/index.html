@@ -4,6 +4,15 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>웹툰</title>
+  <script>
+    // 그리기 전에 테마를 정해 밝은 화면이 잠깐 번쩍이지 않게 한다. 직접 고른 값이 없으면 기기 설정을 따른다.
+    (function () {
+      var saved = null;
+      try { saved = localStorage.getItem("webtoonTheme"); } catch (e) {}
+      var dark = saved ? saved === "dark" : !!(window.matchMedia && matchMedia("(prefers-color-scheme: dark)").matches);
+      document.documentElement.dataset.theme = dark ? "dark" : "light";
+    })();
+  </script>
   <link rel="stylesheet" href="/style.css" />
 </head>
 <body>
@@ -11,6 +20,7 @@
     <h1>웹툰</h1>
     <!-- PC: 전체목록 화면의 "마지막 확인" 문구(모바일에서는 CSS가 숨기고 필터 안의 같은 문구를 보여 준다) -->
     <span id="header-list-status" class="header-status"></span>
+    <button id="theme-toggle" type="button" class="theme-toggle" aria-pressed="false">다크 모드</button>
   </header>
 
   <nav class="workspace-tabs" aria-label="웹툰 메뉴">
@@ -1046,6 +1056,7 @@
 
   <!-- 클래식 스크립트를 이름 순서대로 로드한다(최상위 선언을 전역으로 공유). 99-main.js는 다른 파일의 함수를 즉시 참조하므로 반드시 마지막. -->
 <script src="/js/00-core.js"></script>
+  <script src="/js/05-theme.js"></script>
   <script src="/js/10-tabs.js"></script>
   <script src="/js/15-expand-text.js"></script>
   <script src="/js/20-cards.js"></script>
