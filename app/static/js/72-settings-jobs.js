@@ -39,6 +39,7 @@ async function loadSettingsPage() {
   loadDiscordSettings();
   loadWebtoonServerUrl();
   loadViewerScanSettings();
+  loadLibrarySettings();
   loadReportSettings();
   loadAppPublicBaseUrl();
   loadUnregisteredNewEpisodesToggle();

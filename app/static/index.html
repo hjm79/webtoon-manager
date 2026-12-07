@@ -68,12 +68,23 @@
       <div class="toolbar library-toolbar">
         <input id="library-search" type="search" class="clearable" placeholder="서재에서 제목 검색" aria-label="서재 검색" />
         <select id="library-platform" aria-label="서재 플랫폼"><option value="">플랫폼 전체</option><option value="naver">네이버</option><option value="kakao">카카오페이지</option><option value="archive">보관함</option></select>
+        <select id="library-list" aria-label="서재 목록"><option value="">목록 전체</option><option value="reading">정주행 중</option><option value="later">나중에 읽기</option></select>
+        <select id="library-state" aria-label="읽음 상태"><option value="">상태 전체</option><option value="unread">읽지 않음</option><option value="reading">읽는 중</option><option value="done">완독</option></select>
         <select id="library-sort" aria-label="서재 정렬"><option value="latest">최근 업데이트순</option><option value="title">제목순</option><option value="unread">안 읽은 회차순</option></select>
         <div class="library-view-toggle" role="group" aria-label="서재 보기 방식">
           <button id="library-view-card" type="button" aria-pressed="true" aria-controls="library-grid">카드 보기</button>
           <button id="library-view-list" type="button" aria-pressed="false" aria-controls="library-grid">목록 보기</button>
         </div>
+        <button id="library-select-mode" type="button" aria-pressed="false">선택</button>
         <button id="library-refresh" type="button">서재 새로고침</button>
+      </div>
+      <div id="library-actions" class="library-actions hidden" role="group" aria-label="선택한 작품 관리">
+        <span id="library-selected-count" role="status" aria-live="polite">0개 선택</span>
+        <button id="library-select-visible" type="button">보이는 작품 전체 선택</button>
+        <button type="button" data-library-action="read">읽음으로 표시</button>
+        <button type="button" data-library-action="unread">안 읽음으로 표시</button>
+        <button type="button" data-library-action="reading">정주행 중으로</button>
+        <button type="button" data-library-action="later">나중에 읽기로</button>
       </div>
       <p id="library-status" role="status" aria-live="polite"></p>
       <a id="library-login" class="link-button hidden">서재 로그인</a>
@@ -595,6 +606,47 @@
       </div>
 
     </div>
+<div class="settings-card hidden" id="settings-card-library">
+      <h2>서재 관리</h2>
+      <p class="hint">내 서재(뷰어)의 스캔·폴더·읽기 설정과 읽음 기록 백업입니다. 예전 뷰어 첫 화면의 설정을 옮겨 왔습니다.</p>
+      <div class="field-group">
+        <label>서재 다시 스캔</label>
+        <div class="registry-add-row">
+          <button id="btn-library-rescan" type="button">지금 다시 스캔</button>
+          <span id="library-scan-status" class="hint-inline" role="status"></span>
+        </div>
+        <p class="field-hint">다운로드 폴더를 다시 읽어 새 회차와 지워진 회차를 서재에 반영합니다. 다운로드가 끝나면 자동으로도 스캔합니다.</p>
+      </div>
+      <div class="field-group">
+        <label for="library-reader-scope">리더 설정 범위</label>
+        <select id="library-reader-scope">
+          <option value="global">전체 공통</option>
+          <option value="per_series">웹툰별로 따로</option>
+        </select>
+        <p class="field-hint">전체화면·스크롤 속도·확대 값을 모든 웹툰에 똑같이 쓸지, 웹툰마다 따로 기억할지 정합니다.</p>
+      </div>
+      <div class="field-group">
+        <label class="checkbox-label"><input type="checkbox" id="library-overlap-precompute" /> 회차 겹침을 스캔 직후 미리 계산</label>
+        <p class="field-hint">이전 화 끝과 겹치는 다음 화 앞부분을 건너뛰는 기능입니다. 끄면 미리 계산만 안 하고, 읽을 때 바로 계산해서 기능은 계속 동작합니다. 서재가 아주 커서 서버가 불안정할 때만 끄세요.</p>
+      </div>
+      <div class="field-group">
+        <label>스캔하는 작품 폴더</label>
+        <p class="field-hint">웹툰이 아닌 폴더가 섞여 있으면 "제외"로 스캔에서 뺄 수 있습니다. 실제 폴더나 파일은 지우지 않습니다.</p>
+        <div id="library-folders-included" class="library-folder-list"></div>
+        <label>제외한 폴더</label>
+        <div id="library-folders-excluded" class="library-folder-list"></div>
+      </div>
+      <div class="field-group">
+        <label>서재 백업 / 복원</label>
+        <div class="registry-add-row">
+          <a id="library-backup-download" class="link-button" download>백업 다운로드</a>
+          <button id="btn-library-restore" type="button">복원</button>
+          <input id="library-restore-file" type="file" accept="application/json" class="hidden" />
+        </div>
+        <p class="field-hint">읽음 진행률, 서재 목록·필터 설정, 제외한 폴더를 담습니다. 웹툰매니저 설정 백업(백업·관리)과는 별개입니다.</p>
+        <span id="library-backup-result" class="hint-inline" role="status"></span>
+      </div>
+    </div>
     </div>
     <div class="settings-section-panel hidden" id="settings-section-notifications" role="tabpanel" aria-labelledby="settings-tab-notifications" data-settings-panel="notifications">
 <div class="settings-card" id="settings-card-discord">
@@ -1013,6 +1065,7 @@
 <script src="/js/74-settings-report.js"></script>
 <script src="/js/75-settings-tabs.js"></script>
 <script src="/js/76-settings-navigation.js"></script>
+<script src="/js/77-settings-library.js"></script>
   <script src="/js/80-history.js"></script>
   <script src="/js/90-archive.js"></script>
   <script src="/js/91-archive-presets.js"></script>

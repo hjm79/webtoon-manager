@@ -80,6 +80,9 @@ async def run():
                 redirect = await client.get("/viewer?x=1")
                 assert redirect.status_code == 307 and redirect.headers["location"] == "/viewer/?x=1"
                 assert (await client.get("/viewer?x=" + "a" * 16384)).status_code == 414
+                home = await client.get("/viewer/")
+                assert home.status_code == 302 and home.headers["location"] == "/?tab=library"
+                assert (await client.post("/viewer/")).status_code != 302
 
                 response = await client.get("/viewer/echo/a%2Fb?x=a%2Bb&target=https%3A%2F%2Fother.example", headers={
                     "Range": "bytes=2-5", "If-Range": '"etag"', "If-None-Match": '"etag"',

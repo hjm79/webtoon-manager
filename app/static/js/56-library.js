@@ -11,6 +11,10 @@ const LIBRARY_VIEW_KEY = "webtoonLibraryView";
 const EPISODE_ORDER_KEY = "webtoonEpisodeOrder";
 const LIBRARY_ID = /^[A-Za-z0-9_-]{1,128}$/;
 let libraryEpisodeOrder = "latest";
+let librarySelecting = false;
+let librarySelected = new Set();
+let libraryVisibleIds = [];
+const LIBRARY_LIST_LABEL = { reading: "정주행 중", later: "나중에 읽기" };
 
 function libraryLocalUrl(raw) {
   const url = workflowReaderUrl(raw);
@@ -114,22 +118,39 @@ function renderLibrary() {
   const query = document.getElementById("library-search").value.trim().toLocaleLowerCase();
   const platform = document.getElementById("library-platform").value;
   const sort = document.getElementById("library-sort").value;
+  const list = document.getElementById("library-list").value;
+  const state = document.getElementById("library-state").value;
   const items = libraryItems.filter((item) => (!platform || item.platform === platform)
+    && (!list || libraryListOf(item) === list) && (!state || libraryReadState(item) === state)
     && item.title.toLocaleLowerCase().includes(query));
   items.sort((a, b) => sort === "title" ? a.title.localeCompare(b.title, "ko")
     : sort === "unread" ? libraryCount(b.unread_count) - libraryCount(a.unread_count) || a.title.localeCompare(b.title, "ko")
       : libraryUpdateTime(b.latest_update) - libraryUpdateTime(a.latest_update) || a.title.localeCompare(b.title, "ko"));
   const grid = document.getElementById("library-grid");
   grid.replaceChildren();
+  libraryVisibleIds = items.map((item) => item.id);
   document.getElementById("library-status").textContent = items.length ? `웹툰 ${items.length}개`
     : libraryItems.length ? "검색 조건에 맞는 웹툰이 없습니다." : "아직 받은 웹툰이 없습니다. 수집에서 작품을 구독하고 회차를 받아 주세요.";
   for (const item of items) {
     const card = document.createElement("article");
     card.className = "library-card";
     card.dataset.seriesId = item.id;
+    if (librarySelecting) {
+      const pick = document.createElement("input");
+      pick.type = "checkbox";
+      pick.className = "library-select";
+      pick.checked = librarySelected.has(item.id);
+      pick.setAttribute("aria-label", `${item.title} 선택`);
+      pick.addEventListener("change", () => toggleLibrarySelection(item.id, pick.checked));
+      card.classList.add("is-selecting");
+      card.classList.toggle("is-selected", pick.checked);
+      card.append(pick);
+    }
     card.append(libraryCover(item));
     card.addEventListener("click", (event) => {
-      if (!event.target.closest("button, a")) openLibraryDetail(item);
+      if (event.target.closest("button, a, input")) return;
+      if (librarySelecting) toggleLibrarySelection(item.id, !librarySelected.has(item.id));
+      else openLibraryDetail(item);
     });
     const body = document.createElement("div");
     body.className = "library-card-body";
@@ -149,6 +170,7 @@ function renderLibrary() {
     details.className = "library-card-details";
     details.append(...libraryFacts(item));
     body.append(libraryPlatform(item), title, summary, counts, details);
+    if (libraryListOf(item) === "later") body.querySelector(".library-platform").append(" · 나중에 읽기");
     if (item.progress_display) {
       const progress = document.createElement("p");
       progress.className = "library-progress";
@@ -162,6 +184,83 @@ function renderLibrary() {
     body.append(read);
     card.append(body);
     grid.append(card);
+  }
+  renderLibraryActions();
+}
+
+function libraryListOf(item) {
+  return item.list === "later" ? "later" : "reading";
+}
+
+// 뷰어 서재와 같은 기준: 읽는 회차가 있으면 읽는 중, 하나도 안 읽었으면 읽지 않음, 다 읽었으면 완독.
+function libraryReadState(item) {
+  if (item.reading_now) return "reading";
+  const unread = libraryCount(item.unread_count);
+  if (unread >= libraryCount(item.chapter_count)) return "unread";
+  return unread === 0 ? "done" : "reading";
+}
+
+function setLibrarySelecting(on) {
+  librarySelecting = on;
+  librarySelected = new Set();
+  const toggle = document.getElementById("library-select-mode");
+  toggle.setAttribute("aria-pressed", String(on));
+  toggle.textContent = on ? "선택 끝내기" : "선택";
+  renderLibrary();
+}
+
+function toggleLibrarySelection(id, selected) {
+  if (selected) librarySelected.add(id);
+  else librarySelected.delete(id);
+  const card = document.querySelector(`#library-grid [data-series-id="${id}"]`);
+  card?.classList.toggle("is-selected", selected);
+  const pick = card?.querySelector(".library-select");
+  if (pick) pick.checked = selected;
+  renderLibraryActions();
+}
+
+function renderLibraryActions() {
+  const panel = document.getElementById("library-actions");
+  panel.classList.toggle("hidden", !librarySelecting);
+  document.getElementById("library-selected-count").textContent = `${librarySelected.size}개 선택`;
+  for (const button of panel.querySelectorAll("[data-library-action]")) button.disabled = librarySelected.size === 0;
+  document.getElementById("library-select-visible").disabled = false;
+}
+
+async function libraryWrite(path, method, body) {
+  const response = await fetch(`${libraryViewerPath}${path}`, {
+    method, credentials: "same-origin", redirect: "manual", cache: "no-store",
+    headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+  });
+  if (libraryNeedsLogin(response)) throw new Error("서재 인증이 필요합니다. 로그인한 뒤 다시 시도해주세요.");
+  if (!response.ok) throw new Error(`서재에 반영하지 못했습니다 (${response.status}). 다시 시도해주세요.`);
+  return response;
+}
+
+async function runLibraryAction(action) {
+  const ids = [...librarySelected];
+  if (!ids.length) return;
+  const status = document.getElementById("library-status");
+  const buttons = document.querySelectorAll("#library-actions button");
+  buttons.forEach((button) => { button.disabled = true; });
+  try {
+    if (action === "read" || action === "unread") {
+      // 작품마다 따로 기록되므로 하나라도 실패하면 알려 주고, 성공한 것은 그대로 둔다.
+      const results = await Promise.allSettled(ids.map((id) =>
+        libraryWrite(`/api/series/${encodeURIComponent(id)}/read-state`, "PUT", { scope: "all", read: action === "read" })));
+      const failed = results.filter((result) => result.status === "rejected");
+      if (failed.length) throw new Error(`${failed.length}개 작품의 읽음 상태를 바꾸지 못했습니다. ${failed[0].reason.message}`);
+    } else {
+      await libraryWrite("/api/series-lists", "PUT", { series_ids: ids, list: action });
+    }
+    await loadLibraryPage();
+    setLibrarySelecting(false);
+    const done = { read: "읽음으로 표시했습니다", unread: "안 읽음으로 표시했습니다", reading: "정주행 중으로 옮겼습니다", later: "나중에 읽기로 옮겼습니다" };
+    status.textContent = `${ids.length}개 작품을 ${done[action]}.`;
+  } catch (error) {
+    status.classList.add("workflow-error");
+    status.textContent = error.message;
+    renderLibraryActions();
   }
 }
 
@@ -201,11 +300,30 @@ function renderLibraryEpisodes(item, chapters) {
     if (hasRead) states.append(libraryEpisodeBadge("읽음", "is-read"));
     if (reading) states.append(libraryEpisodeBadge("읽는 중", "is-reading"));
     if (!hasRead && !reading) states.append(libraryEpisodeBadge("안 읽음", ""));
-    row.append(open, states);
+    // 뷰어 회차 목록과 같은 규칙: 이 회차까지 전부 읽음, 또는 이 회차부터 뒤로 전부 안 읽음.
+    const mark = makeButton(hasRead ? "여기부터 안 읽음" : "여기까지 읽음", () => markLibraryChapter(item, chapter, !hasRead, mark));
+    mark.type = "button";
+    mark.className = "library-episode-mark";
+    mark.setAttribute("aria-label", `${chapter.label} ${hasRead ? "부터 뒤 회차 모두 안 읽음으로 표시" : "까지 모두 읽음으로 표시"}`);
+    row.append(open, states, mark);
     rows.append(row);
   }
   list.replaceChildren(rows);
   if (focusedId) list.querySelector(`[data-chapter-id="${focusedId}"]`)?.focus({ preventScroll: true });
+}
+
+async function markLibraryChapter(item, chapter, read, button) {
+  const status = document.getElementById("library-detail-status");
+  button.disabled = true;
+  try {
+    await libraryWrite(`/api/series/${encodeURIComponent(item.id)}/read-state`, "PUT",
+      { scope: "chapter", read, chapter_id: chapter.id });
+    await loadLibraryPage({ keepDetail: true });
+  } catch (error) {
+    button.disabled = false;
+    status.classList.add("workflow-error");
+    status.textContent = error.message;
+  }
 }
 
 function setLibraryEpisodeOrder(value, remember = false) {
@@ -398,7 +516,16 @@ window.addEventListener("storage", (event) => {
   if (event.key === EPISODE_ORDER_KEY || event.key === null) setLibraryEpisodeOrder(event.newValue);
 });
 for (const mode of ["card", "list"]) document.getElementById(`library-view-${mode}`).addEventListener("click", () => setLibraryView(mode));
-for (const id of ["library-search", "library-platform", "library-sort"]) document.getElementById(id).addEventListener(id === "library-search" ? "input" : "change", renderLibrary);
+for (const id of ["library-search", "library-platform", "library-list", "library-state", "library-sort"]) {
+  document.getElementById(id).addEventListener(id === "library-search" ? "input" : "change", renderLibrary);
+}
+document.getElementById("library-select-mode").addEventListener("click", () => setLibrarySelecting(!librarySelecting));
+document.getElementById("library-select-visible").addEventListener("click", () => {
+  for (const id of libraryVisibleIds) toggleLibrarySelection(id, true);
+});
+for (const button of document.querySelectorAll("[data-library-action]")) {
+  button.addEventListener("click", () => runLibraryAction(button.dataset.libraryAction));
+}
 document.getElementById("library-refresh").addEventListener("click", loadLibraryPage);
 document.getElementById("library-detail-back").addEventListener("click", () => closeLibraryDetail());
 document.getElementById("library-detail-retry").addEventListener("click", () => loadLibraryDetail());

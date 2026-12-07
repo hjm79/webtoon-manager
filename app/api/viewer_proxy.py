@@ -79,6 +79,9 @@ async def forward(request: Request):
         return RedirectResponse(prefix + "/" + ("?" + query_text if query_text else ""), status_code=307)
     if not raw_path.startswith(prefix_bytes + b"/"):
         raise HTTPException(404)
+    # The viewer's own home page was replaced by the manager's library; shared-profile pages (/p/...) stay.
+    if raw_path == prefix_bytes + b"/" and request.method in ("GET", "HEAD"):
+        return RedirectResponse("/?tab=library", status_code=302)
     try:
         target = base + raw_path[len(prefix_bytes):].decode("ascii")
         if query_text:

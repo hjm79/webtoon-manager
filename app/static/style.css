@@ -86,7 +86,7 @@ h1 { font-size: 20px; margin: 0; }
 #library-detail-status:empty { display: none; }
 #library-detail-status.workflow-error { color: var(--danger); }
 .library-episodes { margin: 0; padding: 0; list-style: none; }
-.library-episode { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 8px; }
+.library-episode { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 8px; }
 .library-episode + .library-episode { border-top: 1px solid var(--border); }
 .library-episode-link { min-height: 44px; padding: 8px 4px; border: 0; background: transparent; color: inherit; text-align: left; overflow-wrap: anywhere; }
 .library-episode-link:hover { background: var(--bg); }
@@ -1398,3 +1398,12 @@ select {
 .kakao-auth-banner span { flex: 1 1 240px; overflow-wrap: anywhere; }
 .kakao-auth-banner button { flex-shrink: 0; }
 .kakao-auth-banner.hidden { display: none; }
+.library-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 0 12px; padding: 10px 12px; border: 1px solid var(--select); border-radius: 10px; background: var(--card); }
+.library-actions #library-selected-count { margin-right: auto; font-weight: 600; }
+.library-card.is-selecting { position: relative; }
+.library-card.is-selected { border-color: var(--select); box-shadow: 0 0 0 1px var(--select) inset; }
+.library-select { position: absolute; top: 10px; left: 10px; z-index: 1; width: 22px; height: 22px; margin: 0; }
+.library-episode-mark { flex-shrink: 0; padding: 4px 8px; font-size: 12px; }
+.library-folder-list { display: grid; gap: 4px; max-height: 280px; overflow-y: auto; margin: 6px 0 12px; padding: 6px; border: 1px solid var(--border); border-radius: 8px; font-size: 13px; color: var(--muted); }
+.library-folder-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; color: var(--text); }
+.library-folder-row span { min-width: 0; overflow-wrap: anywhere; }

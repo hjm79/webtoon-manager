@@ -19,6 +19,12 @@ const pageLoaders = {
 initClearableInputs();
 restoreNaverListPrefs();
 
+// 예전 뷰어 첫 화면(/viewer/)과 리더의 "목록으로" 버튼은 ?tab=library로 내 서재를 연다.
+const requestedTab = new URLSearchParams(location.search).get("tab");
+if (requestedTab === "library") {
+  sessionStorage.setItem(ACTIVE_TAB_KEY, "library");
+  history.replaceState(null, "", location.pathname + location.hash);
+}
 const savedTab = sessionStorage.getItem(ACTIVE_TAB_KEY);
 
 if (savedTab && document.getElementById(`page-${savedTab}`)) {
