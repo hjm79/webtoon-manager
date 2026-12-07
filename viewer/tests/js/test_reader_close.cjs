@@ -22,6 +22,7 @@ function reader(fetcher, images = [{ dataset: { chapter: "chapter-7", page: "4" 
     pendingJumpChapterId: null,
     readingFromChapterId: "chapter-7", chapterIndexById: () => 0,
     completedChapterPosition: null, completedChapters: new Set(), persistedCompletedChapters: new Set(),
+    unsentProgress: { keep() {}, clear() {} },
     readingEvidence: createReadingEvidence(),
     progressRevision: 1, savedProgressRevision: 0,
     closingProgressSaved: false, readStateReset: false, readStateEpoch: null,

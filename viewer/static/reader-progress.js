@@ -37,7 +37,7 @@
         try {
           const response = await send(body, { keepalive });
           const result = response.ok && response.json ? await response.json() : {};
-          return { ok: response.ok, saved: result.saved !== false, reason: result.reason, body,
+          return { ok: response.ok, status: response.status, saved: result.saved !== false, reason: result.reason, body,
             latest: body.client_sequence === sequence };
         } catch (_) {
           return { ok: false, saved: false, body, latest: body.client_sequence === sequence };
@@ -126,5 +126,34 @@
     return { observe, restore, stage, snapshots, acknowledge };
   }
 
-  return { createWriter, createReadingEvidence };
+  // A pagehide save can be lost with the network; keep it until the server answers.
+  function createUnsentStore(storage, key) {
+    function read() {
+      try {
+        const body = JSON.parse(storage().getItem(key));
+        return body && typeof body.chapter_id === "string" && Number.isInteger(body.page_index) ? body : null;
+      } catch (_) { return null; }
+    }
+    function keep(body) {
+      try { storage().setItem(key, JSON.stringify(body)); } catch (_) { /* Server save still runs. */ }
+    }
+    function clear(body) {
+      try { if (storage().getItem(key) === JSON.stringify(body)) storage().removeItem(key); } catch (_) { /* ignore */ }
+    }
+    return { read, keep, clear };
+  }
+
+  // Only a position past the server's resume point is worth resending; anything else
+  // was saved already or was overtaken by reading elsewhere.
+  function positionAhead(body, position, chapterIndex) {
+    const unsent = chapterIndex(body.chapter_id);
+    const saved = chapterIndex(position.chapter_id);
+    if (unsent < 0) return false;
+    if (unsent !== saved) return unsent > saved;
+    if (body.completed) return true;
+    const page = position.page_index || 0;
+    return body.page_index > page || (body.page_index === page && (body.page_offset || 0) > (position.page_offset || 0));
+  }
+
+  return { createWriter, createReadingEvidence, createUnsentStore, positionAhead };
 });

@@ -13,7 +13,7 @@ function fixture(options = {}) {
   let disconnected = 0;
   const loader = createLoader({
     observerFactory(callback, config) {
-      assert.ok(["1200px 0px 3600px", "0px"].includes(config.rootMargin));
+      assert.ok(["1200px 0px 7200px", "0px"].includes(config.rootMargin));
       const viewport = config.rootMargin === "0px";
       callbacks.set(viewport ? "viewport" : "near", callback);
       return {

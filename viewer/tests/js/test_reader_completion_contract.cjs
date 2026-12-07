@@ -26,6 +26,7 @@ function reader(images, { docHeight = 1000, scrollY = 200, readingFromChapterId 
   const location = { pathname: "/reader", search: "?series=series&chapter=last&page=4&page_offset=0.6&embed=1" };
   const context = { seriesId: "series", seriesData: { title: "Test", chapters: [{ id: "first" }, { id: "last" }] },
     currentChapterId: "last", pendingJumpChapterId: null, readingFromChapterId, completedChapterPosition: null, closingProgressSaved: false, readStateReset: false, readStateEpoch: null,
+    unsentProgress: { keep() {}, clear() {} },
     readingEvidence: createReadingEvidence(), completedChapters: new Set(), persistedCompletedChapters: new Set(),
     progressRevision: 1, savedProgressRevision: 0, hasReadingInput: true, readingInputUntil: 0,
     currentPageIndex: 0, currentPageOffset: 0, saveTimer: null,

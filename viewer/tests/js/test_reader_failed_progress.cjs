@@ -22,6 +22,7 @@ function reader(images, page = 0) {
   const context = {
     seriesId: "series", seriesData: { title: "test", chapters: [{ id: "earlier" }, { id: "last" }] },
     currentChapterId: "last", pendingJumpChapterId: null, readingFromChapterId: images[0]?.dataset.chapter ?? "last", completedChapterPosition: null,
+    unsentProgress: { keep() {}, clear() {} },
     readingEvidence: createReadingEvidence(), completedChapters: new Set(), persistedCompletedChapters: new Set(),
     progressRevision: 1, savedProgressRevision: 0, hasReadingInput: true, readingInputUntil: 0,
     closingProgressSaved: false, readStateReset: false, readStateEpoch: null, currentPageIndex: page, currentPageOffset: 0,

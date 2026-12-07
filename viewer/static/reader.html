@@ -96,7 +96,7 @@
 <script src="embed.js"></script>
 <script src="reader-position.js?v=2"></script>
 <script src="reader-images.js?v=3"></script>
-<script src="reader-progress.js?v=4"></script>
+<script src="reader-progress.js?v=5"></script>
 <script>
 // index.html과 동일한 방식 - 공유 프로필 링크("/p/<토큰>/...")로 접속했는지 감지해서,
 // 이 화면에서 나가는 모든 /api/* 요청에 자동으로 그 토큰 경로를 붙인다.
@@ -248,6 +248,25 @@ const progressWriter = WebtoonReaderProgress.createWriter({
     signal: globalThis.AbortSignal?.timeout?.(5_000),
   }),
 });
+const unsentProgress = WebtoonReaderProgress.createUnsentStore(() => localStorage,
+  `webtoonReaderUnsentProgress:${seriesId}:${PROFILE_TOKEN || "admin"}`);
+
+// 지난번에 서버에 못 보낸 위치가 서버 위치보다 앞서 있으면, 이어볼 위치를 정하기 전에 먼저 보낸다.
+async function sendUnsentProgress() {
+  const body = unsentProgress.read();
+  if (!body) return;
+  try {
+    const base = `/api/series/${encodeURIComponent(seriesId)}`;
+    const [positionResponse, chaptersResponse] = await Promise.all([fetch(`${base}/continue`), fetch(`${base}/chapters`)]);
+    if (!positionResponse.ok || !chaptersResponse.ok) return;
+    const [position, series] = await Promise.all([positionResponse.json(), chaptersResponse.json()]);
+    const ids = series.chapters.map((chapter) => chapter.id);
+    if (!WebtoonReaderProgress.positionAhead(body, position, (id) => ids.indexOf(id))) return unsentProgress.clear(body);
+    const result = await progressWriter.write(body);
+    // A rejected body (chapter gone, file changed) can never succeed; network and server errors may.
+    if (result.ok || [404, 409, 422].includes(result.status)) unsentProgress.clear(body);
+  } catch (_) { /* Keep it for the next open. */ }
+}
 
 function showError() {
   stopAutoScroll();
@@ -1058,7 +1077,9 @@ function saveProgressNow({ keepalive = false, urgent = false } = {}) {
   if (completionKey && completionWrite?.key === completionKey && (completionWrite.confirmed || !urgent)) {
     return completionWrite.promise;
   }
+  unsentProgress.keep(body);
   const promise = progressWriter.write(body, { keepalive, urgent }).then((result) => {
+    if (result.ok) unsentProgress.clear(body);
     if (completionWrite?.promise === promise) {
       if (result.ok && result.saved && result.latest) completionWrite.confirmed = true;
       else completionWrite = null;
@@ -1186,6 +1207,8 @@ function newImageLoader() {
   return WebtoonReaderImages.createLoader({
     // The implicit root clips embedded readers at the iframe edge before applying the lead margin.
     observerFactory: (callback, options) => new IntersectionObserver(callback, { ...options, root: document }),
+    // 외부 도메인은 이미지 한 장에 0.6초 이상 걸려 빠른 스크롤에서 빈 칸이 보이므로 더 많이 병렬로 받는다.
+    concurrency: 6,
     onLoaded: pageImageLoaded,
     onFailed: imageFailed,
   });
@@ -1827,6 +1850,7 @@ pagesEl.addEventListener("click", (e) => {
 async function load() {
   if (!await initializeEmbed()) return;
   if (!seriesId) return showError();
+  if (unsentProgress.read()) await sendUnsentProgress();
 
   const positionRequest = WebtoonReaderPosition.resolve({
     seriesId, chapterId: initialChapterId, pageIndex: initialPage, pageOffset: initialOffset,

@@ -541,6 +541,7 @@ test("reader starts independent requests together and waits for preferences befo
     loadScrollSpeed: () => blocked("speed"), readFullscreenPreference: () => blocked("fullscreen"),
     loadZoomPercent: () => blocked("zoom"), applyZoom: () => started.push("applyZoom"),
     updateFullscreenButton() {}, renderSidebar() {}, highlightSidebar() {}, beginPositioning() {}, updateCurrentFromVisible() {}, recordVisibleReading() {},
+    unsentProgress: { read: () => null }, sendUnsentProgress: () => assert.fail("nothing to resend"),
     showError: () => assert.fail("unexpected reader startup error"),
     chapterById: (id) => id === chapter.id ? chapter : null,
     appendChapter: (item, { scrollToPage, pageOffset }) => { restored = [item.id, scrollToPage, pageOffset]; },

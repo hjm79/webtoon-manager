@@ -19,7 +19,7 @@
     let activePrefetch = 0;
     let disposed = false;
     const nearObserver = observerFactory((entries) => updateDemand(entries, "near"),
-      { rootMargin: "1200px 0px 3600px" });
+      { rootMargin: "1200px 0px 7200px" });
     const viewportObserver = observerFactory((entries) => updateDemand(entries, "inViewport"),
       { rootMargin: "0px" });
 
