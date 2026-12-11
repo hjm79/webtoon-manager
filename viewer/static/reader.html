@@ -1149,6 +1149,7 @@ window.addEventListener("keydown", (event) => {
 window.addEventListener("pagehide", () => {
   // 종료 전에 현재 위치를 keepalive로 즉시 전송한다.
   pauseReaderScrolling();
+  flushPositionUrl(); // 새로고침·뒤로 가기로 돌아와도 마지막 위치 URL이 남게
   saveProgressNow({ keepalive: true, urgent: true });
 });
 
@@ -1554,37 +1555,38 @@ function highlightSidebar() {
   }
 }
 
-const POSITION_URL_INTERVAL_MS = 500;
-let lastPositionUrlAt = -Infinity;
+// Safari (especially iPad) stutters whenever the URL changes mid-scroll, so write it once scrolling settles.
+const POSITION_URL_IDLE_MS = 800;
 let positionUrlTimer = null;
 let pendingPositionUrl = null;
 
+function flushPositionUrl() {
+  clearTimeout(positionUrlTimer);
+  positionUrlTimer = null;
+  if (!pendingPositionUrl) return;
+  const position = pendingPositionUrl;
+  pendingPositionUrl = null;
+  const p = new URLSearchParams(location.search);
+  p.set("series", seriesId);
+  p.set("chapter", position.chapterId);
+  p.set("page", String(position.page));
+  if (readStateEpoch !== null) p.set("read_state", String(readStateEpoch));
+  if (Number.isFinite(position.offset) && position.offset > 0 && position.offset <= 1) {
+    p.set("page_offset", String(position.offset));
+  } else {
+    p.delete("page_offset");
+  }
+  try {
+    history.replaceState(null, "", `${location.pathname}?${p.toString()}`);
+  } catch (_) {
+    // Some browsers reject history writes during rapid scrolling or when leaving the page.
+  }
+}
+
 function updateUrlState(chapterId, page, offset = 0) {
   pendingPositionUrl = { chapterId, page, offset };
-  if (positionUrlTimer !== null) return;
-  const flush = () => {
-    positionUrlTimer = null;
-    lastPositionUrlAt = Date.now();
-    const position = pendingPositionUrl;
-    const p = new URLSearchParams(location.search);
-    p.set("series", seriesId);
-    p.set("chapter", position.chapterId);
-    p.set("page", String(position.page));
-    if (readStateEpoch !== null) p.set("read_state", String(readStateEpoch));
-    if (Number.isFinite(position.offset) && position.offset > 0 && position.offset <= 1) {
-      p.set("page_offset", String(position.offset));
-    } else {
-      p.delete("page_offset");
-    }
-    try {
-      history.replaceState(null, "", `${location.pathname}?${p.toString()}`);
-    } catch (_) {
-      // Some browsers reject history writes during rapid scrolling or when leaving the page.
-    }
-  };
-  const delay = POSITION_URL_INTERVAL_MS - (Date.now() - lastPositionUrlAt);
-  if (delay > 0) positionUrlTimer = setTimeout(flush, delay);
-  else flush();
+  clearTimeout(positionUrlTimer);
+  positionUrlTimer = setTimeout(flushPositionUrl, POSITION_URL_IDLE_MS);
 }
 
 let chapterJumpSequence = 0;

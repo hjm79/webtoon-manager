@@ -10,7 +10,7 @@ const tracker = html.match(/function updateCurrentFromVisible\([^]*?(?=\nfunctio
 const changed = html.match(/function onPositionChange\([^]*?\n\}/)[0];
 const save = html.match(/function progressImageState\([^]*?(?=\nfunction scheduleSaveProgress)/)[0];
 const finish = html.match(/function confirmLastChapterAtDocumentEnd\([^]*?(?=\nwindow.addEventListener\("scroll", confirmLastChapterAtDocumentEnd)/)[0];
-const url = html.match(/const POSITION_URL_INTERVAL_MS[^]*?(?=\nlet chapterJumpSequence)/)[0];
+const url = html.match(/const POSITION_URL_IDLE_MS[^]*?(?=\nlet chapterJumpSequence)/)[0];
 const jump = html.match(/let chapterJumpSequence[^]*?(?=\nlet sidebarReturnFocus)/)[0];
 
 function image(page, top, height, extra = {}) {
@@ -37,7 +37,7 @@ function reader(images, { docHeight = 1000, scrollY = 200, readingFromChapterId 
     chapterById: () => null, chapterTitleEl: { textContent: "" }, highlightSidebar() {}, updateReaderPosition() {},
     scheduleSaveProgress: () => timers.push(true), setProgressSaveError() {}, postReaderEvent() {},
     clearTimeout() {}, requestAnimationFrame: (callback) => callback(), URLSearchParams, location,
-    setTimeout: (fn) => { urlTimer = fn; return 1; }, Date: { now: () => clock }, CSS: { escape: (value) => value },
+    setTimeout: (fn) => { urlTimer = fn; return 1; }, clearTimeout: () => { urlTimer = null; }, Date: { now: () => clock }, CSS: { escape: (value) => value },
     history: { replaceState(_state, _title, next) { urlWrites++; location.search = next.slice(next.indexOf("?")); } },
     fetch: async (_url, options) => { bodies.push((({ client_session_id, client_sequence, ...position }) => position)(JSON.parse(options.body))); return fetchResult(); },
     loadedChapters: ["first", "last"].map(id => {
@@ -87,6 +87,7 @@ test("a partially read tall final image sends ordinary progress with the precise
   await f.context.saveProgressNow();
   assert.deepEqual(f.bodies, [{ chapter_id: "last", page_index: 4, completed: false, page_offset: 0.3,
     read_chapter_ids: [], reading_from_chapter_id: "last" }]);
+  f.flushUrl();
   assert.equal(f.params().get("page_offset"), "0.3");
 });
 
@@ -100,6 +101,7 @@ test("a short final image stays completed through the following observer and ord
   assert.deepEqual(f.bodies, [
     { chapter_id: "last", page_index: 1, completed: true, read_chapter_ids: [], reading_from_chapter_id: "last" },
   ]);
+  f.flushUrl();
   assert.equal(f.params().get("page"), "1");
   assert.equal(f.params().has("page_offset"), false);
 });
@@ -198,6 +200,7 @@ test("a completion write can be retried after failure and is reused after acknow
 test("scrolling to another page synchronizes its own offset and preserves precise deep links", async () => {
   const f = reader([image(7, -960, 1600)], { docHeight: 5000, scrollY: 1200 });
   f.context.updateCurrentFromVisible();
+  f.flushUrl();
   const params = f.params();
   assert.equal(params.get("page"), "7");
   assert.equal(params.get("page_offset"), "0.6");
@@ -209,12 +212,12 @@ test("scrolling to another page synchronizes its own offset and preserves precis
   assert.equal(f.params().has("page_offset"), false);
 });
 
-test("rapid scrolling coalesces address changes to the latest precise position", () => {
+test("rapid scrolling leaves the address alone until scrolling settles on the latest precise position", () => {
   const f = reader([]);
   for (let i = 0; i <= 100; ++i) f.context.updateUrlState("last", 8, i / 200);
-  assert.equal(f.urlWrites(), 1);
+  assert.equal(f.urlWrites(), 0);
   f.flushUrl();
-  assert.equal(f.urlWrites(), 2);
+  assert.equal(f.urlWrites(), 1);
   assert.equal(f.params().get("page_offset"), "0.5");
 });
 
