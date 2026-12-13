@@ -154,7 +154,14 @@ async def _preview(platform: str, title_id: str) -> dict:
         if title_id in await daily_plus.current_ids(settings.request_timeout_seconds):
             raise HTTPException(400, "매일+ 작품은 이 앱의 검색·구독 대상에서 제외됩니다.")
         tracked = await asyncio.to_thread(repository.get, title_id)
-        info, rows = await manual_download.analyze(title_id, settings, tracked.last_downloaded_no if tracked else 0)
+        try:
+            info, rows = await manual_download.analyze(title_id, settings, tracked.last_downloaded_no if tracked else 0)
+        except naver_api.NaverApiError as exc:
+            async with aiohttp.ClientSession() as session:
+                title_info = await naver_api.fetch_title_info(session, title_id, settings.request_timeout_seconds)
+            if title_info and title_info.is_adult:
+                raise HTTPException(401, "18세 작품이라 네이버 로그인 쿠키가 필요합니다. 설정 → 다운로드의 \"네이버 로그인 쿠키\"에 넣거나 새 쿠키로 바꿔주세요.") from exc
+            raise
         if info is None:
             raise HTTPException(404, "네이버에서 작품을 찾지 못했습니다.")
         authenticated = not info.is_adult or bool(get_adult_cookies(settings.cookie_file_path))

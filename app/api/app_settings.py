@@ -20,7 +20,7 @@ from app import (
     repository,
 )
 from app import discord_config, download_pacing, kakao_page_download, list_alert, report_dispatch, viewer_scan, waitfree_sync
-from app import viewer_connection, webtoon_server_client
+from app import cookie_loader, naver_api, viewer_connection, webtoon_server_client
 from app.file_utils import remove_forbidden_str, remove_forbidden_str_kakao
 from app.config import get_settings
 from app.path_guard import PathOutsideRootError
@@ -530,3 +530,48 @@ async def lookup_webtoon_server_reader_url(title: str, platform: str = "naver"):
             session, server_url, safe_title, settings.request_timeout_seconds, platform=platform
         )
     return {"url": url}
+
+
+# ── 네이버 로그인 쿠키(18세 작품용) ─────────────────────────────
+
+class NaverLoginIn(BaseModel):
+    nid_aut: str
+    nid_ses: str
+
+
+def _naver_login_status() -> dict:
+    if cookie_loader.load_saved_cookies():
+        return {"saved": True, "source": "settings"}
+    file_cookies = cookie_loader.load_naver_auth_cookies(get_settings().cookie_file_path)
+    return {"saved": "NID_AUT" in file_cookies and "NID_SES" in file_cookies, "source": "file" if file_cookies else None}
+
+
+@router.get("/settings/naver-login")
+async def get_naver_login():
+    return await asyncio.to_thread(_naver_login_status)
+
+
+@router.post("/settings/naver-login")
+async def set_naver_login(payload: NaverLoginIn):
+    aut, ses = payload.nid_aut.strip(), payload.nid_ses.strip()
+    if len(aut) < 20 or len(ses) < 20 or any(c.isspace() or c in ";=" for c in aut + ses):
+        raise HTTPException(400, "NID_AUT·NID_SES 값을 각각 그대로 붙여넣어주세요(값만, 이름·세미콜론 없이).")
+    adult = [w for w in await asyncio.to_thread(repository.list_by_status, repository.STATUS_ACTIVE) if w.is_adult]
+    checked = False
+    if adult:
+        async with aiohttp.ClientSession() as session:
+            ok = await naver_api.check_adult_access(session, adult[0].title_id, {"NID_AUT": aut, "NID_SES": ses},
+                                                    get_settings().request_timeout_seconds)
+        if ok is False:
+            raise HTTPException(401, "이 쿠키로 18세 작품을 열지 못했습니다. 기존 쿠키는 그대로 둡니다.")
+        if ok is None:
+            raise HTTPException(503, "네이버 연결을 확인하지 못했습니다. 기존 쿠키는 그대로 둡니다. 잠시 뒤 다시 시도해주세요.")
+        checked = True
+    await asyncio.to_thread(cookie_loader.save_cookies, aut, ses)
+    return {**await asyncio.to_thread(_naver_login_status), "checked": checked}
+
+
+@router.delete("/settings/naver-login")
+async def delete_naver_login():
+    await asyncio.to_thread(cookie_loader.delete_saved_cookies)
+    return await asyncio.to_thread(_naver_login_status)

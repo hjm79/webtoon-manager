@@ -45,6 +45,7 @@ async function loadSettingsPage() {
   loadUnregisteredNewEpisodesToggle();
   loadKakaoWebtoonsEnabledToggle();
   loadKakaoPageCookieStatus();
+  loadNaverCookieStatus();
   loadKakaoRentalAutoSetting();
   loadWaitfreeSyncSetting();
   loadDownloadPacing();

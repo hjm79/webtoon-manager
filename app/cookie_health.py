@@ -56,7 +56,7 @@ async def finalize_and_notify(
             "🍪 **네이버 쿠키 만료 의심**\n"
             f"이번 다운로드에서 성인 인증이 필요한 웹툰 {tracker.attempted}개를 전부 확인했는데, "
             "회차 목록을 하나도 가져오지 못했습니다.\n"
-            "브라우저에서 comic.naver.com에 다시 로그인한 뒤, 쿠키 파일을 새로 export해서 교체해주세요."
+            "브라우저에서 comic.naver.com에 다시 로그인한 뒤, 설정 → 다운로드의 '네이버 로그인 쿠키'에 새 값을 넣어주세요."
         )
         await discord_notify.send_webhook_notification(session, message)
         repository.set_setting(_SETTING_KEY_EXPIRED_NOTIFIED, "1")

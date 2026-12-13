@@ -227,6 +227,20 @@ async def _fetch_episode_list_page(
     return None
 
 
+async def check_adult_access(
+    session: aiohttp.ClientSession, title_id: str, cookies: dict[str, str], timeout_seconds: int
+) -> Optional[bool]:
+    """성인 작품 회차 목록 1페이지를 한 번만 요청한다. 200이면 True, 401/403이면 False, 그 밖(연결 실패 등)은 None."""
+    try:
+        async with session.get(NAVER_LIST_URL, params={"titleId": title_id, "page": 1}, headers=DEFAULT_HEADERS,
+                               cookies=cookies, timeout=aiohttp.ClientTimeout(total=timeout_seconds)) as response:
+            if response.status == 200:
+                return True
+            return False if response.status in (401, 403) else None
+    except (aiohttp.ClientError, asyncio.TimeoutError):
+        return None
+
+
 async def fetch_all_episodes(
     session: aiohttp.ClientSession,
     title_id: str,

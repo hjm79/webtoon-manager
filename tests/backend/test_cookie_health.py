@@ -29,7 +29,7 @@ print("2) 시도 없음 OK")
 
 # Scenario 3: 전멸 — 처음이면 디스코드로 한 번 알리고(시도한 개수 포함) 플래그를 남긴다. 계속 전멸이어도 다시 알리지 않는다
 sent.clear(); finish(tracker(0, 0, 0))
-assert len(sent) == 1 and "🍪 **네이버 쿠키 만료 의심**" in sent[0] and "성인 인증이 필요한 웹툰 3개" in sent[0] and "쿠키 파일" in sent[0], sent
+assert len(sent) == 1 and "🍪 **네이버 쿠키 만료 의심**" in sent[0] and "성인 인증이 필요한 웹툰 3개" in sent[0] and "네이버 로그인 쿠키" in sent[0], sent
 assert repository.get_setting(KEY) == "1"
 finish(tracker(0, 0)); finish(tracker(0)); assert len(sent) == 1, "복구되기 전에는 다시 알리지 않는다"
 print("3) 만료 알림 1회 OK")

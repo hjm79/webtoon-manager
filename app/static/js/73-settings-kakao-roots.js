@@ -692,3 +692,47 @@ function stopJobPolling() {
     jobPollTimer = null;
   }
 }
+
+// ── 네이버 로그인 쿠키(18세 작품용) ──────────────────────────────
+
+function renderNaverCookieStatus(st) {
+  const text = !st.saved ? "저장된 쿠키가 없습니다. 18세 작품은 회차를 불러올 수 없습니다."
+    : st.source === "settings" ? (st.checked === false ? "쿠키 저장됨 · 구독 중인 18세 작품이 없어 확인은 하지 않았습니다." : "쿠키 저장됨")
+    : "쿠키 파일 사용 중(서버의 cookies.json). 여기서 저장하면 이 값을 먼저 씁니다.";
+  document.getElementById("naver-cookie-status").textContent = text;
+}
+
+async function loadNaverCookieStatus() {
+  try {
+    renderNaverCookieStatus(await apiCall("/api/settings/naver-login"));
+  } catch (e) {
+    document.getElementById("naver-cookie-status").textContent = e.message;
+  }
+}
+
+document.getElementById("btn-naver-cookie-save").addEventListener("click", async () => {
+  const aut = document.getElementById("naver-nid-aut");
+  const ses = document.getElementById("naver-nid-ses");
+  const button = document.getElementById("btn-naver-cookie-save");
+  const statusEl = document.getElementById("naver-cookie-status");
+  button.disabled = true;
+  statusEl.textContent = "확인 중...";
+  try {
+    const st = await apiCall("/api/settings/naver-login", { method: "POST", body: JSON.stringify({ nid_aut: aut.value, nid_ses: ses.value }) });
+    aut.value = ""; ses.value = ""; // 저장했으면 화면에 쿠키가 남아 있지 않게 비운다
+    renderNaverCookieStatus(st);
+  } catch (e) {
+    statusEl.textContent = e.message;
+  } finally {
+    button.disabled = false;
+  }
+});
+
+document.getElementById("btn-naver-cookie-delete").addEventListener("click", async () => {
+  if (!confirm("설정에 저장한 네이버 쿠키를 삭제할까요? 서버의 쿠키 파일이 있으면 그 값을 다시 씁니다.")) return;
+  try {
+    renderNaverCookieStatus(await apiCall("/api/settings/naver-login", { method: "DELETE" }));
+  } catch (e) {
+    document.getElementById("naver-cookie-status").textContent = e.message;
+  }
+});

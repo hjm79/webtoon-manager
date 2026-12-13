@@ -61,9 +61,35 @@ def load_naver_auth_cookies(cookie_file_path: str) -> dict[str, str]:
     return found
 
 
+SETTING_KEY = "naver_adult_cookies"  # 설정 화면에서 넣은 값(암호화). 있으면 쿠키 파일보다 먼저 쓴다.
+
+
+def load_saved_cookies() -> dict[str, str]:
+    from app import crypto, repository  # 지연 임포트: 이 모듈은 설정/DB 없이도 임포트된다
+    raw = repository.get_setting(SETTING_KEY)
+    if not raw:
+        return {}
+    try:
+        data = json.loads(crypto.decrypt(raw))
+    except (ValueError, TypeError):
+        log.error("저장된 네이버 쿠키를 읽지 못했습니다(키 파일이 바뀌었을 수 있음)")
+        return {}
+    return {n: data[n] for n in _TARGET_COOKIE_NAMES if isinstance(data, dict) and isinstance(data.get(n), str) and data[n]}
+
+
+def save_cookies(nid_aut: str, nid_ses: str) -> None:
+    from app import crypto, repository
+    repository.set_setting(SETTING_KEY, crypto.encrypt(json.dumps({"NID_AUT": nid_aut, "NID_SES": nid_ses})))
+
+
+def delete_saved_cookies() -> None:
+    from app import repository
+    repository.set_setting(SETTING_KEY, None)
+
+
 def get_adult_cookies(cookie_file_path: str) -> Optional[dict[str, str]]:
-    """NID_AUT/NID_SES가 둘 다 있을 때만 dict를 반환, 하나라도 없으면 None."""
-    cookies = load_naver_auth_cookies(cookie_file_path)
-    if "NID_AUT" in cookies and "NID_SES" in cookies:
-        return cookies
+    """NID_AUT/NID_SES가 둘 다 있을 때만 dict를 반환, 하나라도 없으면 None. 설정에 저장한 값이 쿠키 파일보다 우선."""
+    for cookies in (load_saved_cookies(), load_naver_auth_cookies(cookie_file_path)):
+        if "NID_AUT" in cookies and "NID_SES" in cookies:
+            return cookies
     return None
