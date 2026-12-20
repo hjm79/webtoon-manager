@@ -206,6 +206,16 @@ async def t6():
     invalid = FakeSession(lambda *a: FakeResp(200, body=b"<html>denied</html>", ctype="image/png"))
     assert await kp.KakaoPageClient(invalid, dict(COOKIES), 10).download_image("https://x") is None
     assert await kp.KakaoPageClient(FakeSession(lambda *a: FakeResp(500)), dict(COOKIES), 10).download_image("https://x") is None
-    print("6) 이미지 목록/받기 OK (번호순, 실패 시 재시도 후 None)")
+    # 암호화된 회차: viewer/data의 decryptKey로 AES-GCM(앞 12바이트 nonce)을 풀어서 돌려준다
+    import base64
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    key, nonce = os.urandom(16), os.urandom(12)
+    enc = nonce + AESGCM(key).encrypt(nonce, png, None)
+    enc_files = [{"no": 1, "secureUrl": "https://x/e1", "decryptKey": base64.urlsafe_b64encode(key).decode().rstrip("=")}]
+    route = lambda m, u, p, d: FakeResp(200, body=enc, ctype="application/octet-stream") if "/e1" in str(u) else FakeResp(200, {"viewer_data": {"imageDownloadData": {"files": enc_files, "isEncrypted": True}}})
+    cl = kp.KakaoPageClient(FakeSession(route), dict(COOKIES), 10)
+    assert await cl.viewer_image_urls(1, 2) == ["https://x/e1"]
+    assert await cl.download_image("https://x/e1") == (png, "image/png")
+    print("6) 이미지 목록/받기 OK (번호순, 암호화 이미지 복호화, 실패 시 재시도 후 None)")
 asyncio.run(t6())
 print("\n전부 통과")

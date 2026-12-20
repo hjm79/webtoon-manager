@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import io
 import logging
 import time
@@ -11,6 +12,7 @@ from email.utils import parsedate_to_datetime
 from datetime import datetime, timezone
 
 import aiohttp
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from yarl import URL
 
 from app import kakao_api, kakao_page_auth, waitfree_sync
@@ -90,6 +92,7 @@ class KakaoPageClient:
         self.last_failure: str | None = None  # 가장 최근 받기 실패의 원인(화면 로그 한 줄에 붙인다). 새 회차를 받기 시작할 때 지운다
         self.last_waitfree_charged_at: str | None = None  # 가장 최근 기다무 사용 응답이 알려 준 다음 충전 시각(waitfree_charged_at)
         self.last_waitfree_period_minutes: int = 0  # 가장 최근 이용권 조회가 알려 준 기다무 충전 주기(분) — 못 받았으면 0
+        self._decrypt_keys: dict[str, str] = {}  # 이미지 주소 → decryptKey (암호화된 회차만)
 
     def _headers(self, *, image: bool = False, post: bool = False, url=None) -> dict:
         headers = dict(kakao_api.IMAGE_HEADERS if image else kakao_api.HEADERS)
@@ -475,6 +478,7 @@ class KakaoPageClient:
             return None
         files = (((data.get("viewer_data") or {}).get("imageDownloadData") or {}).get("files")) or []
         urls = [f["secureUrl"] for f in sorted(files, key=lambda f: f.get("no", 0)) if f.get("secureUrl")]
+        self._decrypt_keys.update({f["secureUrl"]: f["decryptKey"] for f in files if f.get("secureUrl") and f.get("decryptKey")})
         if not urls:
             self.last_failure = f"이미지 목록이 비어 있음(result_code={data.get('result_code')})"
             log.warning("카카오페이지 이미지 목록이 비어 있습니다 (series_id=%s, product_id=%s): result_code=%s", series_id, product_id, data.get("result_code"))
@@ -494,7 +498,7 @@ class KakaoPageClient:
                                              allow_redirects=False) as response:
                     self._ensure_current(refresh=False)
                     if response.status == 200:
-                        body = await response.read()
+                        body = _decrypt_image(await response.read(), self._decrypt_keys.get(url))
                         image_format = await asyncio.to_thread(episode_image_format, io.BytesIO(body))
                         self._ensure_current(refresh=False)
                         if image_format is not None:
@@ -515,6 +519,17 @@ class KakaoPageClient:
             if attempt < _IMAGE_RETRIES - 1:
                 await asyncio.sleep(1.5 * (attempt + 1))
         return None
+
+
+def _decrypt_image(body: bytes, key: str | None) -> bytes:
+    """2026-12 카카오페이지는 이미지를 AES-GCM으로 암호화해 보낸다: 앞 12바이트가 nonce, 키는 viewer/data의 decryptKey(base64url).
+    키가 없거나 풀리지 않으면 받은 그대로 돌려줘서 이미지 확인 단계가 실패로 처리하게 한다."""
+    if not key:
+        return body
+    try:
+        return AESGCM(base64.urlsafe_b64decode(key + "=" * (-len(key) % 4))).decrypt(body[:12], body[12:], None)
+    except Exception:
+        return body
 
 
 def client_from_saved_cookies(session: aiohttp.ClientSession, timeout_seconds: int) -> KakaoPageClient | None:
