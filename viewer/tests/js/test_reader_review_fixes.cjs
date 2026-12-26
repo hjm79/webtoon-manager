@@ -396,6 +396,18 @@ test("toolbar hiding removes focus access and keeps an accessible reveal control
   assert.equal(focused, autoScrollToggleEl);
 });
 
+test("scrolling hides the toolbar but scrolling up never reveals it", () => {
+  const calls = []; let onScroll;
+  const window = { scrollY: 500, addEventListener(_type, listener) { onScroll = listener; } };
+  const c = { window, pendingAnchor: null, lastY: 500, setChromeHidden: (hidden) => calls.push(hidden) };
+  vm.createContext(c);
+  vm.runInContext(html.match(/window\.addEventListener\(\n  "scroll",[^]*?\n\);/)[0], c);
+  for (const y of [300, 0]) { window.scrollY = y; onScroll(); }
+  assert.deepEqual(calls, []);
+  window.scrollY = 200; onScroll();
+  assert.deepEqual(calls, [true]);
+});
+
 test("chapter buttons respect the ends and display the rendered page count", () => {
   const previousChapterEl = element("button"), nextChapterEl = element("button"), chapterProgressEl = element("progress");
   const chapters = [{ id: "first" }, { id: "last" }], selections = [];

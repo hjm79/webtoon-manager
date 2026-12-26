@@ -1826,7 +1826,8 @@ window.addEventListener(
   () => {
     const y = window.scrollY;
     // Position restoration can move the document far down without a reader scroll gesture.
-    if (!pendingAnchor && y !== lastY) setChromeHidden(y > lastY && y > 80);
+    // Scrolling only hides the tools; a tap is what brings them back.
+    if (!pendingAnchor && y > lastY && y > 80) setChromeHidden(true);
     lastY = y;
   },
   { passive: true }
