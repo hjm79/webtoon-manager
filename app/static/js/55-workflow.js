@@ -699,6 +699,7 @@ function renderWorkflowSubscriptions(subscriptions, waiting) {
 function renderWorkflowStatus(data) {
   workflowStatusData = data;
   if (typeof renderKakaoAuthBanner === "function") renderKakaoAuthBanner(data.kakao_auth, data.queue || []);
+  document.getElementById("naver-auth-banner").classList.toggle("hidden", !data.naver_login_expired);
   const running = (data.queue || []).find((item) => item.state === "running");
   const waiting = (data.queue || []).filter((item) => Object.hasOwn(workflowQueueLabels, item.state));
   const progress = running && !["running", "resting"].includes(data.progress?.state)

@@ -697,10 +697,19 @@ function stopJobPolling() {
 
 function renderNaverCookieStatus(st) {
   const text = !st.saved ? "저장된 쿠키가 없습니다. 18세 작품은 회차를 불러올 수 없습니다."
+    : st.expired ? "네이버가 저장된 쿠키를 거절했습니다(만료). 새 쿠키를 넣어주세요."
+    : st.retrying ? `쿠키 저장됨 · 밀린 18세 작품 ${st.retrying}개를 다시 받습니다.`
     : st.source === "settings" ? (st.checked === false ? "쿠키 저장됨 · 구독 중인 18세 작품이 없어 확인은 하지 않았습니다." : "쿠키 저장됨")
     : "쿠키 파일 사용 중(서버의 cookies.json). 여기서 저장하면 이 값을 먼저 씁니다.";
   document.getElementById("naver-cookie-status").textContent = text;
 }
+
+document.getElementById("naver-auth-settings").addEventListener("click", () => {
+  document.getElementById("workspace-collection").click();
+  document.querySelector('.main-tab[data-page="settings"]').click();
+  activateSettingsSection("download", { focus: true });
+  document.getElementById("settings-card-naver-login").scrollIntoView();
+});
 
 async function loadNaverCookieStatus() {
   try {
@@ -721,6 +730,7 @@ document.getElementById("btn-naver-cookie-save").addEventListener("click", async
     const st = await apiCall("/api/settings/naver-login", { method: "POST", body: JSON.stringify({ nid_aut: aut.value, nid_ses: ses.value }) });
     aut.value = ""; ses.value = ""; // 저장했으면 화면에 쿠키가 남아 있지 않게 비운다
     renderNaverCookieStatus(st);
+    document.getElementById("naver-auth-banner").classList.add("hidden");
   } catch (e) {
     statusEl.textContent = e.message;
   } finally {

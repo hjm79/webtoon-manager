@@ -6,7 +6,8 @@ import os
 
 import httpx
 
-from app import cookie_loader, db, naver_api, repository
+from app import cookie_health, cookie_loader, db, naver_api, repository
+from app.scheduler import download_job
 from app.config import get_settings
 from app.repository import backup
 db.get_connection()
@@ -22,19 +23,21 @@ async def fake_check(session, title_id, cookies, timeout):
     return result["value"]
 
 naver_api.check_adult_access = fake_check
+started = []
+download_job.start_queued_downloads = lambda **kw: started.append(1)
 
 
 async def main():
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=m.app), base_url="http://test") as c:
         url = "/api/settings/naver-login"
-        assert (await c.get(url)).json() == {"saved": False, "source": None}
+        assert (await c.get(url)).json() == {"saved": False, "source": None, "expired": False}
         # 잘못된 값(짧음, 이름까지 붙인 값)은 400, 저장 안 함
         for aut in ("짧음", "NID_AUT=" + AUT):
             r = await c.post(url, json={"nid_aut": aut, "nid_ses": SES}); assert r.status_code == 400, r.text
         assert cookie_loader.get_adult_cookies(get_settings().cookie_file_path) is None
         # 18세 구독 작품이 없으면 확인 없이 저장
         r = await c.post(url, json={"nid_aut": AUT, "nid_ses": SES})
-        assert r.status_code == 200 and r.json() == {"saved": True, "source": "settings", "checked": False}, r.text
+        assert r.status_code == 200 and r.json() == {"saved": True, "source": "settings", "expired": False, "checked": False, "retrying": 0}, r.text
         assert not calls and cookie_loader.get_adult_cookies(get_settings().cookie_file_path) == {"NID_AUT": AUT, "NID_SES": SES}
         assert AUT not in repository.get_setting(cookie_loader.SETTING_KEY), "암호화해서 저장"
         assert cookie_loader.SETTING_KEY in backup._SECRET_SETTING_KEYS, "백업에 넣지 않는다"
@@ -48,13 +51,23 @@ async def main():
         r = await c.post(url, json={"nid_aut": "b" * 64, "nid_ses": SES})
         assert r.status_code == 200 and r.json()["checked"] is True and calls[-1][0] == "846109", r.text
         assert cookie_loader.load_saved_cookies()["NID_AUT"] == "b" * 64
+        assert r.json()["retrying"] == 0 and not started and not repository.list_download_queue(), "만료된 적이 없으면 다시 받지 않는다"
+        # 만료 상태에서 새 쿠키를 저장하면 구독 중인 18세 작품만 바로 대기열에 넣는다. 거절된 쿠키로는 넣지 않는다
+        repository.upsert_new(title_id="100", title="일반작", is_adult=False)
+        repository.set_setting(cookie_health._SETTING_KEY_EXPIRED_NOTIFIED, "1")
+        result["value"] = False
+        r = await c.post(url, json={"nid_aut": "c" * 64, "nid_ses": SES}); assert r.status_code == 401 and not started
+        result["value"] = True
+        r = await c.post(url, json={"nid_aut": "c" * 64, "nid_ses": SES})
+        assert r.json()["retrying"] == 1 and r.json()["expired"] is False and started == [1], r.text
+        assert [q["title_id"] for q in repository.list_download_queue()] == ["846109"]
         # 삭제하면 쿠키 파일로 돌아간다
         with open(get_settings().cookie_file_path, "w") as f:
             json.dump({"cookies": [{"name": "NID_AUT", "value": "fa", "domain": ".naver.com"}, {"name": "NID_SES", "value": "fs", "domain": ".naver.com"}]}, f)
-        r = await c.delete(url); assert r.json() == {"saved": True, "source": "file"}, r.text
+        r = await c.delete(url); assert r.json() == {"saved": True, "source": "file", "expired": False}, r.text
         assert cookie_loader.get_adult_cookies(get_settings().cookie_file_path) == {"NID_AUT": "fa", "NID_SES": "fs"}
         os.remove(get_settings().cookie_file_path)
-        assert (await c.get(url)).json() == {"saved": False, "source": None}
+        assert (await c.get(url)).json() == {"saved": False, "source": None, "expired": False}
 asyncio.run(main())
 print("ALL OK")
 

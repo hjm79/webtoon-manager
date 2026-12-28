@@ -29,6 +29,7 @@ from app.scheduler.download_job import (
 from app.scheduler.scheduled_downloads import apply_rules, run_scheduled_downloads
 from app.scheduler.report_tick import run_report_tick
 from app.kakao_session_refresh import run_auto_refresh_job
+from app.naver_session_refresh import CHECK_INTERVAL_HOURS as NAVER_CHECK_INTERVAL_HOURS, run_naver_session_job
 
 _JOB_FUNCS = {
     "discovery_job": run_discovery_job,
@@ -114,6 +115,9 @@ def create_scheduler() -> AsyncIOScheduler:
     scheduler.add_job(run_report_tick, trigger=IntervalTrigger(minutes=1), id="report_tick", max_instances=1)
     scheduler.add_job(run_auto_refresh_job, trigger=IntervalTrigger(minutes=1),
                       id="kakao_session_refresh", max_instances=1, coalesce=True,
+                      next_run_time=datetime.now(timezone.utc))
+    scheduler.add_job(run_naver_session_job, trigger=IntervalTrigger(hours=NAVER_CHECK_INTERVAL_HOURS),
+                      id="naver_session_refresh", max_instances=1, coalesce=True,
                       next_run_time=datetime.now(timezone.utc))
     # 사용자가 설정하는 스케줄이 아니라 고정된 내부 작업 — 설정 화면의 스케줄 저장/재등록과 무관하게 항상 돈다
     # 매일 새벽 0시 30분(한국시간)에 빠른 상태 스캔 — 시간이 지나면서 바뀌는 완결/휴재/요일을 요일별 목록에서 빠진 작품까지 매일 확인한다(설정 화면에는 따로 두지 않는다)

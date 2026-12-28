@@ -24,6 +24,16 @@ log = logging.getLogger(__name__)
 _SETTING_KEY_EXPIRED_NOTIFIED = "adult_cookie_expired_notified"
 
 
+def login_expired() -> bool:
+    """구독 중인 18세 작품이 있고, 마지막 확인에서 네이버가 쿠키를 거절했으면 True."""
+    return repository.get_setting(_SETTING_KEY_EXPIRED_NOTIFIED) == "1" and any(
+        w.is_adult for w in repository.list_by_status(repository.STATUS_ACTIVE))
+
+
+def clear_expired() -> None:
+    repository.set_setting(_SETTING_KEY_EXPIRED_NOTIFIED, None)
+
+
 class AdultFetchTracker:
     """다운로드 잡 한 번 실행하는 동안, 시도한 성인 웹툰들의 회차 목록 조회 결과를 모은다."""
 
@@ -62,5 +72,5 @@ async def finalize_and_notify(
         repository.set_setting(_SETTING_KEY_EXPIRED_NOTIFIED, "1")
         log.warning("쿠키 만료 의심 — 디스코드로 알림 전송")
     elif not tracker.all_failed and already_notified:
-        repository.set_setting(_SETTING_KEY_EXPIRED_NOTIFIED, None)
+        clear_expired()
         log.info("성인 웹툰 회차 조회가 다시 정상 동작함 — 만료 알림 플래그 초기화")

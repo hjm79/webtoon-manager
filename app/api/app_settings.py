@@ -20,12 +20,13 @@ from app import (
     repository,
 )
 from app import discord_config, download_pacing, kakao_page_download, list_alert, report_dispatch, viewer_scan, waitfree_sync
-from app import cookie_loader, naver_api, viewer_connection, webtoon_server_client
+from app import cookie_health, cookie_loader, naver_api, viewer_connection, webtoon_server_client
 from app.file_utils import remove_forbidden_str, remove_forbidden_str_kakao
 from app.config import get_settings
 from app.path_guard import PathOutsideRootError
 from app.db import write_transaction
 from app.repository.settings import set_settings
+from app.scheduler import download_job
 
 from app.api.common import (
     _is_author_auto_register_enabled,
@@ -541,9 +542,10 @@ class NaverLoginIn(BaseModel):
 
 def _naver_login_status() -> dict:
     if cookie_loader.load_saved_cookies():
-        return {"saved": True, "source": "settings"}
+        return {"saved": True, "source": "settings", "expired": cookie_health.login_expired()}
     file_cookies = cookie_loader.load_naver_auth_cookies(get_settings().cookie_file_path)
-    return {"saved": "NID_AUT" in file_cookies and "NID_SES" in file_cookies, "source": "file" if file_cookies else None}
+    saved = "NID_AUT" in file_cookies and "NID_SES" in file_cookies
+    return {"saved": saved, "source": "file" if file_cookies else None, "expired": saved and cookie_health.login_expired()}
 
 
 @router.get("/settings/naver-login")
@@ -567,8 +569,22 @@ async def set_naver_login(payload: NaverLoginIn):
         if ok is None:
             raise HTTPException(503, "네이버 연결을 확인하지 못했습니다. 기존 쿠키는 그대로 둡니다. 잠시 뒤 다시 시도해주세요.")
         checked = True
+    was_expired = await asyncio.to_thread(cookie_health.login_expired)
     await asyncio.to_thread(cookie_loader.save_cookies, aut, ses)
-    return {**await asyncio.to_thread(_naver_login_status), "checked": checked}
+    await asyncio.to_thread(cookie_health.clear_expired)
+    # 만료로 막혀 있던 18세 작품은 다음 예약을 기다리지 않고 바로 받는다
+    retrying = 0
+    for webtoon in adult if was_expired else ():
+        if download_job.title_running("naver", webtoon.title_id):
+            continue
+        try:
+            await asyncio.to_thread(repository.enqueue_download, "naver", webtoon.title_id, webtoon.title)
+            retrying += 1
+        except ValueError:
+            pass  # 이미 대기열에 있거나 그사이 구독이 해제됨
+    if retrying:
+        download_job.start_queued_downloads()
+    return {**await asyncio.to_thread(_naver_login_status), "checked": checked, "retrying": retrying}
 
 
 @router.delete("/settings/naver-login")
